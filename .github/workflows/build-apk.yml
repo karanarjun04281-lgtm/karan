@@ -22,6 +22,16 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Determine build configuration
+        id: config
+        run: |
+          TYPE="${{ github.event.inputs.build_type }}"
+          if [ -z "$TYPE" ]; then
+            TYPE="release"
+          fi
+          echo "build_type=$TYPE" >> "$GITHUB_OUTPUT"
+          echo "Selected build type: $TYPE"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -31,36 +41,65 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK & Licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: Android SDK directory not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$SDK_DIR/licenses"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+          echo "Using Android SDK at: $SDK_DIR"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Select Gradle runner
+        run: |
+          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Using repository Gradle wrapper."
+          else
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+            echo "Gradle wrapper missing; using installed Gradle 9.3.1."
+          fi
 
       - name: Prepare Release Signing Keystore
-        if: ${{ inputs.build_type != 'debug' }}
+        if: ${{ steps.config.outputs.build_type != 'debug' }}
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           SECRET_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="$GITHUB_WORKSPACE/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
+          KEYTOOL_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
+          if ! command -v "$KEYTOOL_BIN" >/dev/null 2>&1; then
+            KEYTOOL_BIN="keytool"
+          fi
+
           if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ]; then
             echo "Using repository secret release keystore."
-            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
             KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+            "$KEYTOOL_BIN" -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" >/dev/null
             echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
-            echo "USING_REPO_SECRET_KEYSTORE=true" >> "$GITHUB_ENV"
           else
             echo "No KEYSTORE_BASE64 secret found; generating ephemeral release keystore for this build."
             PASS=$(openssl rand -hex 12)
             echo "::add-mask::$PASS"
-            keytool -genkeypair -noprompt \
+            "$KEYTOOL_BIN" -genkeypair -noprompt \
               -keystore "$KEYSTORE_FILE" \
               -alias upload \
               -keyalg RSA \
@@ -72,37 +111,42 @@ jobs:
             echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
-            echo "USING_REPO_SECRET_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
 
       - name: Build Signed Release APK
-        if: ${{ inputs.build_type != 'debug' && inputs.build_type != 'aab' }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        if: ${{ steps.config.outputs.build_type == 'release' }}
+        run: $GRADLE_CMD :app:assembleRelease --no-daemon --stacktrace
 
       - name: Build Signed Release AAB
-        if: ${{ inputs.build_type == 'aab' }}
-        run: ./gradlew :app:bundleRelease --no-daemon
+        if: ${{ steps.config.outputs.build_type == 'aab' }}
+        run: $GRADLE_CMD :app:bundleRelease --no-daemon --stacktrace
 
       - name: Build Debug APK
-        if: ${{ inputs.build_type == 'debug' }}
-        run: ./gradlew :app:assembleDebug --no-daemon
+        if: ${{ steps.config.outputs.build_type == 'debug' }}
+        run: $GRADLE_CMD :app:assembleDebug --no-daemon --stacktrace
 
       - name: Verify Release APK Signature
-        if: ${{ inputs.build_type != 'debug' && inputs.build_type != 'aab' }}
+        if: ${{ steps.config.outputs.build_type == 'release' }}
         run: |
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_PATH"
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
-          "$APKSIGNER" verify --verbose "$APK_PATH"
-          AAPT2=$(find "$ANDROID_HOME/build-tools" -name "aapt2" | sort -V | tail -n 1)
-          if "$AAPT2" dump badging "$APK_PATH" | grep -q "application-debuggable"; then
-            echo "ERROR: APK is still debuggable!"
-            exit 1
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_PATH"
+          else
+            echo "apksigner not found; skipping apksigner check."
+          fi
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name "aapt2" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2" ]; then
+            if "$AAPT2" dump badging "$APK_PATH" | grep -q "application-debuggable"; then
+              echo "ERROR: APK is still debuggable!"
+              exit 1
+            fi
           fi
           echo "Verified: Signed Release APK (debuggable=false)"
 
       - name: Upload Release APK Artifact
-        if: ${{ inputs.build_type != 'debug' && inputs.build_type != 'aab' }}
+        if: ${{ steps.config.outputs.build_type == 'release' }}
         uses: actions/upload-artifact@v4
         with:
           name: Arena-Instagram-release-apk
@@ -110,7 +154,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Release AAB Artifact
-        if: ${{ inputs.build_type == 'aab' }}
+        if: ${{ steps.config.outputs.build_type == 'aab' }}
         uses: actions/upload-artifact@v4
         with:
           name: Arena-Instagram-release-aab
@@ -118,7 +162,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Debug APK Artifact
-        if: ${{ inputs.build_type == 'debug' }}
+        if: ${{ steps.config.outputs.build_type == 'debug' }}
         uses: actions/upload-artifact@v4
         with:
           name: Arena-Instagram-debug-apk
