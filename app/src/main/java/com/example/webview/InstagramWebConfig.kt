@@ -1,0 +1,469 @@
+package com.example.webview
+
+import android.net.Uri
+import android.webkit.CookieManager
+
+object InstagramWebConfig {
+  const val HOME_URL = "https://www.instagram.com/"
+
+  // Desktop-free Chrome Mobile Android User-Agent without "; wv" token so Instagram
+  // serves the full modern mobile web experience (Reels, Stories, DMs, Login/Signup)
+  // without nagging as an embedded WebView.
+  const val MOBILE_CHROME_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+      "(KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
+
+  private val internalHostSuffixes =
+    listOf(
+      "instagram.com",
+      "cdninstagram.com",
+      "ig.me",
+      "facebook.com",
+      "fb.com",
+      "fbcdn.net",
+      "fbsbx.com",
+      "threads.net",
+      "accounts.google.com",
+      "appleid.apple.com",
+    )
+
+  private val blockedSchemes =
+    setOf("intent", "instagram", "fb", "fbapi", "fb-messenger", "market", "itms-apps")
+
+  private val blockedStoreHosts =
+    setOf("play.google.com", "apps.apple.com", "itunes.apple.com", "instagram.onelink.me")
+
+  sealed class UrlAction {
+    data object AllowInWebView : UrlAction()
+
+    data class LoadRedirectUrl(val url: String) : UrlAction()
+
+    data object BlockAppPrompt : UrlAction()
+
+    data class OpenExternalBrowser(val url: String) : UrlAction()
+  }
+
+  fun resolveUrlAction(rawUrl: String): UrlAction {
+    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return UrlAction.BlockAppPrompt
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    val host = uri.host?.lowercase().orEmpty()
+
+    if (scheme == "intent") {
+      val fallback = extractIntentFallbackUrl(rawUrl)
+      return if (fallback != null && isInternalHost(Uri.parse(fallback).host?.lowercase().orEmpty())) {
+        UrlAction.LoadRedirectUrl(fallback)
+      } else {
+        UrlAction.BlockAppPrompt
+      }
+    }
+
+    if (scheme in blockedSchemes) {
+      return UrlAction.BlockAppPrompt
+    }
+
+    if (host in blockedStoreHosts) {
+      return UrlAction.BlockAppPrompt
+    }
+
+    if (scheme != "http" && scheme != "https") {
+      return UrlAction.OpenExternalBrowser(rawUrl)
+    }
+
+    // Handle Instagram's external link wrapper (l.instagram.com/?u=...)
+    if (host == "l.instagram.com" || host == "lm.instagram.com") {
+      val target = uri.getQueryParameter("u")
+      if (!target.isNullOrBlank()) {
+        val targetHost = runCatching { Uri.parse(target).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (targetHost in blockedStoreHosts) {
+          return UrlAction.BlockAppPrompt
+        }
+        if (!isInternalHost(targetHost)) {
+          return UrlAction.OpenExternalBrowser(target)
+        }
+      }
+      return UrlAction.AllowInWebView
+    }
+
+    return if (isInternalHost(host)) {
+      UrlAction.AllowInWebView
+    } else {
+      UrlAction.OpenExternalBrowser(rawUrl)
+    }
+  }
+
+  private fun isInternalHost(host: String): Boolean {
+    if (host.isEmpty()) return false
+    return internalHostSuffixes.any { suffix -> host == suffix || host.endsWith(".$suffix") }
+  }
+
+  private fun extractIntentFallbackUrl(intentUrl: String): String? {
+    val marker = "S.browser_fallback_url="
+    val start = intentUrl.indexOf(marker)
+    if (start == -1) return null
+    val valueStart = start + marker.length
+    val end = intentUrl.indexOf(';', valueStart).let { if (it == -1) intentUrl.length else it }
+    val encoded = intentUrl.substring(valueStart, end)
+    return runCatching { Uri.decode(encoded) }.getOrNull()
+  }
+
+  fun flushCookiesSafely() {
+    runCatching { CookieManager.getInstance().flush() }
+  }
+
+  // Lightweight, non-blocking CSS + MutationObserver script:
+  // 1. Ensures viewport-fit=cover & smooth vertical touch scrolling for Reels.
+  // 2. Hides "Open app" / "Open Instagram" / Play Store banners and deep-link buttons
+  //    without touching login forms, dialogs, or scroll/touch handlers.
+  val ENHANCEMENT_JS: String =
+    """
+    (function() {
+      if (!window.__gramViewStyleInjected) {
+        window.__gramViewStyleInjected = true;
+        try {
+          var meta = document.querySelector('meta[name="viewport"]');
+          if (meta) {
+            var content = meta.getAttribute('content') || '';
+            if (content.indexOf('width=') === -1) {
+              content = 'width=device-width, initial-scale=1.0' + (content ? ', ' + content : '');
+            }
+            if (content.indexOf('viewport-fit=cover') === -1) {
+              content = content + ', viewport-fit=cover';
+            }
+            meta.setAttribute('content', content);
+          }
+        } catch (e) {}
+
+        try {
+          var styleId = 'gramview-smooth-style';
+          if (!document.getElementById(styleId)) {
+            var style = document.createElement('style');
+            style.id = styleId;
+            style.textContent = [
+              'html, body { overscroll-behavior-y: contain !important; -webkit-overflow-scrolling: touch !important; }',
+              'a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps/details?id=com.instagram"], a[href*="instagram.onelink.me"] { display: none !important; }'
+            ].join('\n');
+            (document.head || document.documentElement).appendChild(style);
+          }
+        } catch (e) {}
+      }
+
+      var exactPromptTexts = {
+        'open app': true,
+        'open in app': true,
+        'open instagram': true,
+        'use the app': true,
+        'get the app': true,
+        'use the instagram app': true,
+        'get the instagram app': true,
+        'switch to the app': true
+      };
+
+      function hidePromptContainer(el) {
+        if (!el || el.dataset.gvHidden === '1') return;
+        if (el.closest('form') || (el.closest('main') && el.closest('article'))) {
+          el.style.setProperty('display', 'none', 'important');
+          el.dataset.gvHidden = '1';
+          return;
+        }
+        var target = el;
+        var current = el.parentElement;
+        for (var i = 0; i < 3 && current && current !== document.body; i++) {
+          var tag = (current.tagName || '').toLowerCase();
+          var role = (current.getAttribute && current.getAttribute('role')) || '';
+          if (tag === 'nav' || tag === 'header' || tag === 'footer' || tag === 'main' ||
+              role === 'navigation' || role === 'banner' || role === 'tablist') {
+            break;
+          }
+          if (current.querySelectorAll('a, button, [role="button"]').length > 2) {
+            break;
+          }
+          var rect = current.getBoundingClientRect();
+          var textLen = (current.innerText || '').trim().length;
+          if (rect.height > 0 && rect.height <= 96 && textLen <= 80 && !current.querySelector('input, video, main')) {
+            target = current;
+            current = current.parentElement;
+          } else {
+            break;
+          }
+        }
+        target.style.setProperty('display', 'none', 'important');
+        target.dataset.gvHidden = '1';
+      }
+
+      window.__gramViewHideAppPrompts = function() {
+        try {
+          var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"], span');
+          for (var i = 0; i < candidates.length; i++) {
+            var el = candidates[i];
+            if (el.dataset.gvHidden === '1') continue;
+            var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (exactPromptTexts[text]) {
+              hidePromptContainer(el);
+            }
+          }
+          var videos = document.querySelectorAll('video');
+          for (var j = 0; j < videos.length; j++) {
+            var vid = videos[j];
+            if (!vid.hasAttribute('playsinline')) {
+              vid.setAttribute('playsinline', '');
+              vid.setAttribute('webkit-playsinline', '');
+            }
+            if (vid.getAttribute('preload') !== 'auto') {
+              vid.setAttribute('preload', 'auto');
+              try { vid.preload = 'auto'; } catch (err) {}
+            }
+          }
+        } catch (e) {}
+      };
+
+      window.__gramViewHideAppPrompts();
+
+      if (!window.__gramViewObserverInstalled && document.body) {
+        window.__gramViewObserverInstalled = true;
+        var timer = null;
+        var observer = new MutationObserver(function() {
+          if (timer) return;
+          timer = setTimeout(function() {
+            timer = null;
+            window.__gramViewHideAppPrompts();
+          }, 250);
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+
+      // Scroll-based Reel-only star tracker: awards strictly +1 Star ONLY when the user
+      // scrolls to a new Reel on /reels/ or /reel/. Never awards on Home feed, Explore,
+      // Profile, DMs, or while idle.
+      if (!window.__gramViewReelTracker) {
+        window.__gramViewReelTracker = true;
+        var vidSeq = 0;
+        var rewardedKeys = Object.create(null);
+        var rewardedCount = 0;
+        var lastActiveKey = null;
+        var wasOnReelsRoute = false;
+        var pendingScrollForAward = false;
+        var scrollResetTimer = null;
+        var settleTimer = null;
+        var touchStartY = null;
+        var lastTouchY = null;
+        var pointerDown = false;
+        var lastPointerY = null;
+        var lastAwardAt = 0;
+
+        function isReelsPath() {
+          var path = (window.location && window.location.pathname) || '';
+          return path.indexOf('/reels') !== -1 || path.indexOf('/reel/') !== -1;
+        }
+
+        function awardOneReelStar(key) {
+          var now = Date.now();
+          if (!pendingScrollForAward || now - lastAwardAt < 1000) return false;
+          lastAwardAt = now;
+          pendingScrollForAward = false;
+          if (window.GramViewBridge && window.GramViewBridge.onReelWatchTick) {
+            window.GramViewBridge.onReelWatchTick(5, key);
+          }
+          return true;
+        }
+
+        function markReelUserScrolled() {
+          if (!isReelsPath()) {
+            pendingScrollForAward = false;
+            return;
+          }
+          pendingScrollForAward = true;
+          if (scrollResetTimer) clearTimeout(scrollResetTimer);
+          scrollResetTimer = setTimeout(function() {
+            pendingScrollForAward = false;
+          }, 3500);
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = setTimeout(evaluateCenteredReel, 220);
+        }
+
+        window.addEventListener('scroll', function() {
+          markReelUserScrolled();
+        }, { passive: true, capture: true });
+
+        window.addEventListener('scrollend', function() {
+          if (isReelsPath()) {
+            setTimeout(evaluateCenteredReel, 100);
+          }
+        }, { passive: true, capture: true });
+
+        window.addEventListener('wheel', function(e) {
+          var dy = e && typeof e.deltaY === 'number' ? Math.abs(e.deltaY) : 60;
+          if (dy > 6) markReelUserScrolled();
+        }, { passive: true, capture: true });
+
+        window.addEventListener('touchstart', function(e) {
+          if (e.touches && e.touches.length > 0) {
+            touchStartY = e.touches[0].clientY;
+            lastTouchY = touchStartY;
+          }
+        }, { passive: true, capture: true });
+
+        window.addEventListener('touchmove', function(e) {
+          if (e.touches && e.touches.length > 0) {
+            var y = e.touches[0].clientY;
+            var step = lastTouchY !== null ? Math.abs(y - lastTouchY) : 0;
+            lastTouchY = y;
+            if (touchStartY === null) touchStartY = y;
+            if (step > 8 || Math.abs(y - touchStartY) > 16) {
+              markReelUserScrolled();
+            }
+          }
+        }, { passive: true, capture: true });
+
+        window.addEventListener('touchend', function() {
+          touchStartY = null;
+          lastTouchY = null;
+          if (pendingScrollForAward && isReelsPath()) {
+            setTimeout(evaluateCenteredReel, 200);
+          }
+        }, { passive: true, capture: true });
+
+        window.addEventListener('pointerdown', function(e) {
+          pointerDown = true;
+          lastPointerY = e ? e.clientY : null;
+        }, { passive: true, capture: true });
+
+        window.addEventListener('pointermove', function(e) {
+          if (!pointerDown || !e) return;
+          var y = e.clientY;
+          var step = lastPointerY !== null ? Math.abs(y - lastPointerY) : 0;
+          lastPointerY = y;
+          if (step > 10) {
+            markReelUserScrolled();
+          }
+        }, { passive: true, capture: true });
+
+        window.addEventListener('pointerup', function() {
+          pointerDown = false;
+          lastPointerY = null;
+        }, { passive: true, capture: true });
+
+        function findCenteredReelVideo() {
+          var videos = document.querySelectorAll('video');
+          var vh = window.innerHeight || 800;
+          var bestVideo = null;
+          var bestOverlap = 0;
+
+          for (var i = 0; i < videos.length; i++) {
+            var v = videos[i];
+            if (!v.dataset.gvVidId) {
+              v.dataset.gvVidId = 'v' + (++vidSeq);
+            }
+            var rect = v.getBoundingClientRect();
+            var visibleHeight = Math.min(rect.bottom, vh) - Math.max(rect.top, 0);
+            if (visibleHeight <= 0) continue;
+            var minRequired = Math.min(180, vh * 0.25);
+            if (visibleHeight >= minRequired && visibleHeight > bestOverlap) {
+              bestOverlap = visibleHeight;
+              bestVideo = v;
+            }
+          }
+          return bestVideo;
+        }
+
+        function resolveReelKey(video) {
+          var path = (window.location && window.location.pathname) || '';
+          var match = path.match(/\/reels?\/([^\/?#]+)/i);
+          if (match && match[1] && match[1].toLowerCase() !== 'videos') {
+            return 'reel_' + match[1];
+          }
+          if (!video) return null;
+
+          var vh = window.innerHeight || 800;
+          var holder = video.parentElement;
+          while (holder && holder !== document.body) {
+            var hRect = holder.getBoundingClientRect ? holder.getBoundingClientRect() : null;
+            if (hRect && hRect.height >= vh * 0.55) break;
+            holder = holder.parentElement;
+          }
+
+          var authorHref = '';
+          var captionHint = '';
+          if (holder && holder.querySelectorAll) {
+            var links = holder.querySelectorAll('a[href^="/"]');
+            for (var l = 0; l < links.length; l++) {
+              var href = links[l].getAttribute('href') || '';
+              if (href !== '/' && href.indexOf('/reels') !== 0 && href.indexOf('/explore') !== 0) {
+                authorHref = href.split('?')[0];
+                break;
+              }
+            }
+            captionHint = (holder.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+          }
+
+          var stablePart = authorHref + '|' + captionHint;
+          var src = video.poster || video.currentSrc || video.src || '';
+          var rawKey = stablePart.length > 2 ? stablePart : src;
+          if (rawKey.length > 1) {
+            var hash = 0;
+            for (var i = 0; i < rawKey.length; i++) {
+              hash = ((hash << 5) - hash) + rawKey.charCodeAt(i);
+              hash |= 0;
+            }
+            return 'reel_item_' + Math.abs(hash);
+          }
+          return 'reel_node_' + (video.dataset.gvVidId || '0');
+        }
+
+        function evaluateCenteredReel() {
+          try {
+            var onReels = isReelsPath();
+            if (!onReels) {
+              wasOnReelsRoute = false;
+              lastActiveKey = null;
+              pendingScrollForAward = false;
+              if (window.GramViewBridge && window.GramViewBridge.onReelStateChanged) {
+                window.GramViewBridge.onReelStateChanged(false);
+              }
+              return;
+            }
+
+            if (!wasOnReelsRoute) {
+              wasOnReelsRoute = true;
+              lastActiveKey = null;
+              pendingScrollForAward = false;
+            }
+
+            var video = findCenteredReelVideo();
+            if (window.GramViewBridge && window.GramViewBridge.onReelStateChanged) {
+              window.GramViewBridge.onReelStateChanged(!!video);
+            }
+            if (!video) return;
+
+            var key = resolveReelKey(video);
+            if (!key) return;
+
+            // Establish the initial Reel when opening Reels tab without awarding until user scrolls
+            if (lastActiveKey === null) {
+              lastActiveKey = key;
+              rewardedKeys[key] = true;
+              rewardedCount++;
+              return;
+            }
+
+            if (key !== lastActiveKey && pendingScrollForAward) {
+              lastActiveKey = key;
+              if (!rewardedKeys[key]) {
+                if (rewardedCount > 300) {
+                  rewardedKeys = Object.create(null);
+                  rewardedCount = 0;
+                }
+                rewardedKeys[key] = true;
+                rewardedCount++;
+                awardOneReelStar(key);
+              } else {
+                pendingScrollForAward = false;
+              }
+            }
+          } catch (e) {}
+        }
+
+        setInterval(evaluateCenteredReel, 550);
+      }
+    })();
+    """.trimIndent()
+}

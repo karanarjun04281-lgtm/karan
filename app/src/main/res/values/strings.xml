@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Arena Instagram</string>
+    <string name="loading_message">Loading feed and reels…</string>
+    <string name="offline_title">No Internet Connection</string>
+    <string name="offline_subtitle">Check your Wi-Fi or mobile data connection and try again.</string>
+    <string name="retry_button">Try Again</string>
+    <string name="reload_page">Reload</string>
+    <string name="open_home">Home</string>
+    <string name="open_reels">Reels</string>
+    <string name="download_started">Download started</string>
+    <string name="download_failed">Unable to start download</string>
+    <string name="exit_hint">Press back again to exit</string>
+    <string name="cd_brand_logo">Arena Instagram logo</string>
+    <string name="cd_offline_icon">Offline icon</string>
+    <string name="cd_retry_icon">Retry icon</string>
+
+    <string name="reel_stars_title">Reel Stars</string>
+    <string name="open_site_button">Open Site</string>
+    <string name="arena_portal_title">InstaVault Arena</string>
+    <string name="close_portal">Back to Reels</string>
+    <string name="star_earned_badge">+1</string>
+    <string name="cd_star_icon">Star icon</string>
+    <string name="cd_open_site_icon">Open website icon</string>
+    <string name="cd_close_portal">Close website portal</string>
+    <string name="cd_reload_portal">Reload website inside app</string>
+</resources>

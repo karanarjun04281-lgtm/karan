@@ -1,0 +1,6 @@
+{
+  "name": "Arena Instagram",
+  "description": "Full-screen Instagram experience with scroll-based Reel Stars rewards and direct StarWin sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
