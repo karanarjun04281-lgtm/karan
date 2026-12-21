@@ -23,4 +23,24 @@
     <string name="cd_open_site_icon">Open website icon</string>
     <string name="cd_close_portal">Close website portal</string>
     <string name="cd_reload_portal">Reload website inside app</string>
+    <string name="cd_switch_facebook">Switch to Facebook Reels</string>
+    <string name="cd_switch_youtube">Switch to YouTube Shorts</string>
+    <string name="cd_switch_snapchat">Switch to Snapchat Spotlight</string>
+    <string name="cd_switch_instagram">Switch to Instagram Reels</string>
+    <string name="cd_open_downloads">Open Downloads</string>
+    <string name="cd_toggle_platforms_hide">Hide platform bar</string>
+    <string name="cd_toggle_platforms_show">Show platform bar</string>
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_empty_title">No downloads yet</string>
+    <string name="downloads_empty_subtitle">Tap the link button above or share a video link to Arena Instagram to save files here.</string>
+    <string name="paste_link_action">Paste Link</string>
+    <string name="grab_active_video">Current Video</string>
+    <string name="quality_music_section">Music</string>
+    <string name="quality_video_section">Video</string>
+    <string name="download_button">Download</string>
+    <string name="open_in_app_button">Open in App</string>
+    <string name="save_path_label">Downloads/ArenaInstagram/</string>
+    <string name="paste_url_hint">Paste video or audio link (https://…)</string>
+    <string name="resolve_link_button">Check Link</string>
+    <string name="cd_share_app_link">Share current link</string>
 </resources>

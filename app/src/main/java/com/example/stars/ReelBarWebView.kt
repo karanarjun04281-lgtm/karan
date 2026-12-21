@@ -40,6 +40,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -89,6 +92,9 @@ fun ReelBarWebView(
   fallbackStarsCount: Int,
   isReelActivelyPlaying: Boolean,
   showEarnedPulse: Boolean,
+  isPlatformBarExpanded: Boolean,
+  onTogglePlatformBar: () -> Unit,
+  onShareClick: () -> Unit,
   pendingBarTicks: List<ReelWatchTickEvent>,
   onPendingBarTicksDispatched: (List<String>) -> Unit,
   onBarTickOutcome: (String, Boolean) -> Unit,
@@ -337,8 +343,8 @@ fun ReelBarWebView(
   }
 
   Surface(
-    modifier = modifier.fillMaxWidth().height(60.dp).testTag("website_reel_bar"),
-    color = HeaderBarBg,
+    modifier = modifier.fillMaxWidth().height(42.dp).testTag("website_reel_bar"),
+    color = if (embeddedReady && !useNativeFallback) Color.White else HeaderBarBg,
   ) {
     Box(modifier = Modifier.fillMaxSize()) {
       AndroidView(
@@ -351,22 +357,104 @@ fun ReelBarWebView(
           starsCount = fallbackStarsCount,
           isReelActivelyPlaying = isReelActivelyPlaying,
           showEarnedPulse = showEarnedPulse,
+          isPlatformBarExpanded = isPlatformBarExpanded,
+          onTogglePlatformBar = onTogglePlatformBar,
+          onShareClick = onShareClick,
           onOpenSiteClick = { onOpenPortal(StarWinConfig.SITE_BASE_URL) },
           onStarsClick = { onOpenPortal(StarWinConfig.SITE_BASE_URL) },
         )
       } else {
-        LiveStarCounterPill(
-          starsCount = fallbackStarsCount,
-          showEarnedPulse = showEarnedPulse,
-          onClick = { onOpenPortal(StarWinConfig.SITE_BASE_URL) },
-          modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
-        )
+        Row(
+          modifier =
+            Modifier.align(Alignment.CenterEnd)
+              .background(Color.White)
+              .padding(start = 4.dp, end = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          PlatformBarToggleChip(
+            expanded = isPlatformBarExpanded,
+            onDarkBackground = false,
+            onClick = onTogglePlatformBar,
+          )
+          ShareBarChip(
+            onDarkBackground = false,
+            onClick = onShareClick,
+          )
+        }
       }
 
       HorizontalDivider(
         modifier = Modifier.align(Alignment.BottomCenter),
         thickness = 1.dp,
         color = Color(0xFF232533),
+      )
+    }
+  }
+}
+
+@Composable
+private fun ShareBarChip(
+  onDarkBackground: Boolean,
+  onClick: () -> Unit,
+) {
+  Box(
+    modifier =
+      Modifier.minimumInteractiveComponentSize()
+        .clip(CircleShape)
+        .clickable(onClick = onClick)
+        .padding(horizontal = 4.dp, vertical = 4.dp)
+        .testTag("top_bar_share_button"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(
+      modifier =
+        Modifier.size(22.dp)
+          .clip(CircleShape)
+          .background(if (onDarkBackground) Color(0xFF272A38) else Color(0xFFE9EBF2)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Share,
+        contentDescription = stringResource(R.string.cd_share_app_link),
+        tint = if (onDarkBackground) Color.White else Color(0xFF1F2330),
+        modifier = Modifier.size(13.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun PlatformBarToggleChip(
+  expanded: Boolean,
+  onDarkBackground: Boolean,
+  onClick: () -> Unit,
+) {
+  Box(
+    modifier =
+      Modifier.minimumInteractiveComponentSize()
+        .clip(CircleShape)
+        .clickable(onClick = onClick)
+        .padding(horizontal = 4.dp, vertical = 4.dp)
+        .testTag("toggle_platform_bar_button"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(
+      modifier =
+        Modifier.size(22.dp)
+          .clip(CircleShape)
+          .background(if (onDarkBackground) Color(0xFF272A38) else Color(0xFFE9EBF2)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector =
+          if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+        contentDescription =
+          stringResource(
+            if (expanded) R.string.cd_toggle_platforms_hide else R.string.cd_toggle_platforms_show
+          ),
+        tint = if (onDarkBackground) Color.White else Color(0xFF1F2330),
+        modifier = Modifier.size(16.dp),
       )
     }
   }
@@ -399,7 +487,7 @@ private fun LiveStarCounterPill(
   ) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
       Icon(
         imageVector = Icons.Rounded.Star,
@@ -442,6 +530,9 @@ private fun NativeReelStarsFallbackBar(
   starsCount: Int,
   isReelActivelyPlaying: Boolean,
   showEarnedPulse: Boolean,
+  isPlatformBarExpanded: Boolean,
+  onTogglePlatformBar: () -> Unit,
+  onShareClick: () -> Unit,
   onOpenSiteClick: () -> Unit,
   onStarsClick: () -> Unit,
 ) {
@@ -487,8 +578,17 @@ private fun NativeReelStarsFallbackBar(
 
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+      PlatformBarToggleChip(
+        expanded = isPlatformBarExpanded,
+        onDarkBackground = true,
+        onClick = onTogglePlatformBar,
+      )
+      ShareBarChip(
+        onDarkBackground = true,
+        onClick = onShareClick,
+      )
       Surface(
         shape = RoundedCornerShape(50),
         color = HeaderPillBg,
@@ -501,7 +601,7 @@ private fun NativeReelStarsFallbackBar(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+          modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
@@ -535,7 +635,7 @@ private fun NativeReelStarsFallbackBar(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Star,
@@ -708,8 +808,24 @@ val HIDE_NETLIFY_BADGE_JS =
 private val BAR_BRIDGE_JS =
   """
   (function() {
+    function injectCompactHeaderStyle() {
+      try {
+        if (!document.getElementById('gv-compact-bar-style')) {
+          var s = document.createElement('style');
+          s.id = 'gv-compact-bar-style';
+          s.textContent = [
+            'html, body { box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: 100% !important; height: 42px !important; min-height: 0 !important; max-height: 42px !important; overflow: hidden !important; background: #FFFFFF !important; }',
+            '#root, #app { box-sizing: border-box !important; margin: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; padding-right: 76px !important; min-height: 0 !important; max-height: 42px !important; max-width: 100% !important; overflow: hidden !important; background: #FFFFFF !important; }',
+            'main, header, header > div, #root > div, #app > div { box-sizing: border-box !important; min-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; max-height: 42px !important; max-width: 100% !important; }'
+          ].join('\n');
+          (document.head || document.documentElement).appendChild(s);
+        }
+      } catch (e) {}
+    }
+
     function repositionStarButtonNextToTitle() {
       try {
+        injectCompactHeaderStyle();
         if (window.__gvHideNetlifyBadges) window.__gvHideNetlifyBadges();
         var appRoot = document.getElementById('root') || document.getElementById('app') || document.body;
         if (!appRoot) return;
@@ -746,6 +862,10 @@ private val BAR_BRIDGE_JS =
           barRow.style.setProperty('justify-content', 'flex-start', 'important');
           barRow.style.setProperty('gap', '12px', 'important');
           barRow.style.setProperty('padding-right', '12px', 'important');
+          barRow.style.setProperty('padding-top', '0px', 'important');
+          barRow.style.setProperty('padding-bottom', '0px', 'important');
+          barRow.style.setProperty('height', '44px', 'important');
+          barRow.style.setProperty('min-height', '0px', 'important');
 
           for (var c = 0; c < barRow.children.length; c++) {
             var child = barRow.children[c];

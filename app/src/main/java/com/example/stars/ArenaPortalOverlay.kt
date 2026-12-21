@@ -116,83 +116,7 @@ fun ArenaPortalOverlay(
       modifier = Modifier.fillMaxSize().testTag("arena_portal_overlay"),
       color = Color(0xFF0E0E12),
     ) {
-      Column(modifier = Modifier.fillMaxSize()) {
-        Surface(color = Color(0xFF12131A), modifier = Modifier.fillMaxWidth()) {
-          Column {
-            Row(
-              modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              IconButton(
-                onClick = {
-                  if (popupWebView != null) {
-                    popupWebView?.destroy()
-                    popupWebView = null
-                  } else {
-                    onClose()
-                  }
-                },
-                modifier = Modifier.testTag("close_arena_portal_button"),
-              ) {
-                Icon(
-                  imageVector =
-                    if (popupWebView != null) {
-                      Icons.Rounded.Close
-                    } else {
-                      Icons.AutoMirrored.Rounded.ArrowBack
-                    },
-                  contentDescription = stringResource(R.string.cd_close_portal),
-                  tint = Color.White,
-                )
-              }
-
-              Spacer(modifier = Modifier.width(4.dp))
-
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = stringResource(R.string.arena_portal_title),
-                  color = Color.White,
-                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text = currentUrl,
-                  color = Color(0xFF9CA3AF),
-                  style = MaterialTheme.typography.labelSmall,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-
-              IconButton(
-                onClick = {
-                  hasNetworkError = false
-                  portalWebView?.reload()
-                },
-                modifier = Modifier.testTag("reload_arena_portal_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Refresh,
-                  contentDescription = stringResource(R.string.cd_reload_portal),
-                  tint = Color(0xFFD0D4E4),
-                )
-              }
-            }
-            if (progress in 1..99) {
-              LinearProgressIndicator(
-                progress = { progress / 100f },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = Color(0xFFFF4D7D),
-                trackColor = Color.Transparent,
-              )
-            } else {
-              HorizontalDivider(thickness = 1.dp, color = Color(0xFF232533))
-            }
-          }
-        }
-
-        Box(modifier = Modifier.fillMaxSize()) {
+      Box(modifier = Modifier.fillMaxSize()) {
           val webView = remember {
             WebView(context).apply {
               layoutParams =
@@ -406,6 +330,15 @@ fun ArenaPortalOverlay(
             )
           }
 
+          if (progress in 1..99) {
+            LinearProgressIndicator(
+              progress = { progress / 100f },
+              modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+              color = Color(0xFFFF4D7D),
+              trackColor = Color.Transparent,
+            )
+          }
+
           ConnectionErrorOverlay(
             visible = hasNetworkError,
             onRetry = {
@@ -414,7 +347,6 @@ fun ArenaPortalOverlay(
             },
             modifier = Modifier.fillMaxSize(),
           )
-        }
       }
     }
   }

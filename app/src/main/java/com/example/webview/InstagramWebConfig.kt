@@ -140,7 +140,7 @@ object InstagramWebConfig {
             style.id = styleId;
             style.textContent = [
               'html, body { overscroll-behavior-y: contain !important; -webkit-overflow-scrolling: touch !important; }',
-              'a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps/details?id=com.instagram"], a[href*="instagram.onelink.me"] { display: none !important; }'
+              'a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"] { display: none !important; visibility: hidden !important; height: 0 !important; opacity: 0 !important; pointer-events: none !important; }'
             ].join('\n');
             (document.head || document.documentElement).appendChild(style);
           }
@@ -150,54 +150,103 @@ object InstagramWebConfig {
       var exactPromptTexts = {
         'open app': true,
         'open in app': true,
+        'open in the app': true,
         'open instagram': true,
+        'use app': true,
         'use the app': true,
+        'get app': true,
         'get the app': true,
+        'download app': true,
+        'download the app': true,
+        'install app': true,
+        'install the app': true,
+        'download instagram': true,
+        'get instagram': true,
+        'install instagram': true,
         'use the instagram app': true,
         'get the instagram app': true,
-        'switch to the app': true
+        'switch to app': true,
+        'switch to the app': true,
+        'continue in app': true,
+        'continue in the app': true,
+        'view in app': true,
+        'watch in app': true,
+        'get it on google play': true,
+        'download on the app store': true
       };
+
+      var igPromoRegex = /\b(open|get|download|install|use|switch to|continue in|watch in|view in|try)\s+(the\s+|in\s+|in the\s+)?(app|instagram app|mobile app)\b|\bdownload instagram\b|\bget instagram\b|\binstall instagram\b|\bget it on google play\b|\bdownload on the app store\b|\bfaster in the app\b|\bfull experience in the app\b/i;
 
       function hidePromptContainer(el) {
         if (!el || el.dataset.gvHidden === '1') return;
-        if (el.closest('form') || (el.closest('main') && el.closest('article'))) {
+        if (el.closest('form') || el.closest('[role="tablist"]')) return;
+        if (el.closest('main') && el.closest('article')) {
           el.style.setProperty('display', 'none', 'important');
           el.dataset.gvHidden = '1';
           return;
         }
         var target = el;
         var current = el.parentElement;
-        for (var i = 0; i < 3 && current && current !== document.body; i++) {
+        for (var i = 0; i < 4 && current && current !== document.body; i++) {
           var tag = (current.tagName || '').toLowerCase();
           var role = (current.getAttribute && current.getAttribute('role')) || '';
           if (tag === 'nav' || tag === 'header' || tag === 'footer' || tag === 'main' ||
               role === 'navigation' || role === 'banner' || role === 'tablist') {
             break;
           }
-          if (current.querySelectorAll('a, button, [role="button"]').length > 2) {
+          if (current.querySelector && current.querySelector('input, textarea, video, main')) {
+            break;
+          }
+          if (current.querySelectorAll('a, button, [role="button"]').length > 3) {
             break;
           }
           var rect = current.getBoundingClientRect();
           var textLen = (current.innerText || '').trim().length;
-          if (rect.height > 0 && rect.height <= 96 && textLen <= 80 && !current.querySelector('input, video, main')) {
+          if (rect.height > 0 && rect.height <= 120 && textLen <= 130) {
             target = current;
             current = current.parentElement;
           } else {
             break;
           }
         }
+        if (target.querySelector && target.querySelector('input, textarea, video')) return;
         target.style.setProperty('display', 'none', 'important');
+        target.style.setProperty('visibility', 'hidden', 'important');
+        target.style.setProperty('height', '0px', 'important');
+        target.style.setProperty('margin', '0px', 'important');
+        target.style.setProperty('padding', '0px', 'important');
+        target.style.setProperty('pointer-events', 'none', 'important');
         target.dataset.gvHidden = '1';
       }
 
       window.__gramViewHideAppPrompts = function() {
         try {
+          var storeLinks = document.querySelectorAll('a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"]');
+          for (var s = 0; s < storeLinks.length; s++) {
+            hidePromptContainer(storeLinks[s]);
+          }
+          var dialogs = document.querySelectorAll('[role="dialog"]');
+          for (var d = 0; d < dialogs.length; d++) {
+            var dlg = dialogs[d];
+            if (dlg.dataset.gvHidden === '1') continue;
+            if (dlg.querySelector && dlg.querySelector('input, textarea, video')) continue;
+            var dText = (dlg.innerText || dlg.textContent || '').replace(/\s+/g, ' ').trim();
+            if (dText.length > 0 && dText.length <= 240 && igPromoRegex.test(dText)) {
+              var dl = dText.toLowerCase();
+              if (dl.indexOf('log in') === -1 && dl.indexOf('sign in') === -1 && dl.indexOf('password') === -1) {
+                dlg.style.setProperty('display', 'none', 'important');
+                dlg.dataset.gvHidden = '1';
+              }
+            }
+          }
           var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"], span');
           for (var i = 0; i < candidates.length; i++) {
             var el = candidates[i];
             if (el.dataset.gvHidden === '1') continue;
-            var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-            if (exactPromptTexts[text]) {
+            var raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (raw.length === 0 || raw.length > 90) continue;
+            var text = raw.toLowerCase();
+            if (exactPromptTexts[text] || ((el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && igPromoRegex.test(raw))) {
               hidePromptContainer(el);
             }
           }

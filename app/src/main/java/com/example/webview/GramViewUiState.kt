@@ -1,5 +1,7 @@
 package com.example.webview
 
+import com.example.downloads.DownloadRecord
+import com.example.downloads.ResolvedMediaShare
 import com.example.stars.StarWinConfig
 
 data class ReelWatchTickEvent(
@@ -9,12 +11,27 @@ data class ReelWatchTickEvent(
   val eventId: String,
 )
 
+data class PlatformLoadRequest(
+  val platform: SocialPlatform,
+  val url: String,
+  val nonce: Long = System.currentTimeMillis(),
+)
+
 data class GramViewUiState(
   val isInitialLoading: Boolean = true,
   val loadProgress: Int = 0,
   val hasConnectionError: Boolean = false,
   val currentUrl: String = InstagramWebConfig.HOME_URL,
   val canGoBack: Boolean = false,
+  val activePlatform: SocialPlatform = SocialPlatform.INSTAGRAM,
+  val visitedPlatforms: Set<SocialPlatform> = setOf(SocialPlatform.INSTAGRAM),
+  val errorPlatforms: Set<SocialPlatform> = emptySet(),
+  val platformProgress: Map<SocialPlatform, Int> = emptyMap(),
+  val isPlatformBarExpanded: Boolean = true,
+  val showDownloadsScreen: Boolean = false,
+  val downloads: List<DownloadRecord> = emptyList(),
+  val pendingQualityMedia: ResolvedMediaShare? = null,
+  val pendingLoadRequest: PlatformLoadRequest? = null,
   val isFullscreenVideo: Boolean = false,
   val isReelActivelyPlaying: Boolean = false,
   val isEmbeddedBarLive: Boolean = false,

@@ -3,8 +3,15 @@ package com.example.webview
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.downloads.DownloadRecord
+import com.example.downloads.DownloadRepository
+import com.example.downloads.MediaCategory
+import com.example.downloads.MediaLinkResolver
+import com.example.downloads.QualityOption
+import com.example.downloads.ResolvedMediaShare
 import com.example.stars.StarWinConfig
 import com.example.stars.StarWinRewardClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -18,12 +25,14 @@ import kotlinx.coroutines.launch
 
 class GramViewViewModel(application: Application) : AndroidViewModel(application) {
   private val rewardClient = StarWinRewardClient(application.applicationContext)
+  private val downloadRepo = DownloadRepository(application.applicationContext)
 
   private val _uiState =
     MutableStateFlow(
       GramViewUiState(
         starsCount = rewardClient.getSavedStars(),
         arenaPortalUrl = StarWinConfig.SITE_BASE_URL,
+        downloads = downloadRepo.getAllRecordsWithLiveStatus(),
       )
     )
   val uiState: StateFlow<GramViewUiState> = _uiState.asStateFlow()
@@ -33,12 +42,181 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
 
   private var tickSeq = 0L
   private var pulseJob: Job? = null
+  private var resolveJob: Job? = null
 
-  fun onProgressChanged(progress: Int) {
+  fun onTogglePlatformBar() {
+    _uiState.update { it.copy(isPlatformBarExpanded = !it.isPlatformBarExpanded) }
+  }
+
+  fun onOpenDownloads() {
+    refreshDownloads()
+    _uiState.update { it.copy(showDownloadsScreen = true) }
+  }
+
+  fun onCloseDownloads() {
+    _uiState.update { it.copy(showDownloadsScreen = false) }
+  }
+
+  fun refreshDownloads() {
+    viewModelScope.launch(Dispatchers.IO) {
+      val list = downloadRepo.getAllRecordsWithLiveStatus()
+      _uiState.update { it.copy(downloads = list) }
+    }
+  }
+
+  fun onDownloadFromWebView(
+    platform: SocialPlatform,
+    url: String,
+    userAgent: String?,
+    contentDisposition: String?,
+    mimeType: String?,
+  ) {
+    val category =
+      when {
+        mimeType?.startsWith("audio/") == true -> MediaCategory.AUDIO
+        mimeType?.startsWith("image/") == true -> MediaCategory.IMAGE
+        else -> MediaCategory.VIDEO
+      }
+    val format =
+      when (category) {
+        MediaCategory.AUDIO -> "MP3"
+        MediaCategory.IMAGE -> "JPG"
+        MediaCategory.VIDEO -> "MP4"
+      }
+    val title = "${platform.label} Media"
+    downloadRepo.enqueueRealDownload(
+      url = url,
+      title = title,
+      platformId = platform.id,
+      qualityLabel = if (category == MediaCategory.VIDEO) "HD" else "HQ",
+      format = format,
+      category = category,
+      mimeType = mimeType,
+      userAgent = userAgent,
+      contentDisposition = contentDisposition,
+    )
+    refreshDownloads()
+  }
+
+  fun onResolveMediaLink(
+    rawUrl: String,
+    activeWebViewVideoUrl: String? = null,
+    activeWebViewTitle: String? = null,
+  ) {
+    val cleanUrl = MediaLinkResolver.extractFirstUrl(rawUrl) ?: rawUrl.trim()
+    if (cleanUrl.isBlank()) return
+    val detectedPlatform = MediaLinkResolver.detectPlatform(cleanUrl)
+    _uiState.update {
+      it.copy(
+        pendingQualityMedia =
+          ResolvedMediaShare(
+            originalUrl = cleanUrl,
+            title = activeWebViewTitle?.takeIf { t -> t.isNotBlank() } ?: "Loading video info…",
+            platform = detectedPlatform,
+            isLoading = true,
+          )
+      )
+    }
+    resolveJob?.cancel()
+    resolveJob =
+      viewModelScope.launch {
+        val resolved =
+          MediaLinkResolver.resolve(
+            rawUrl = cleanUrl,
+            activeWebViewVideoUrl = activeWebViewVideoUrl,
+            activeWebViewTitle = activeWebViewTitle,
+          )
+        _uiState.update { it.copy(pendingQualityMedia = resolved) }
+      }
+  }
+
+  fun onDismissQualitySheet() {
+    resolveJob?.cancel()
+    _uiState.update { it.copy(pendingQualityMedia = null) }
+  }
+
+  fun onConfirmQualityDownload(media: ResolvedMediaShare, option: QualityOption) {
+    val directUrl = media.directMediaUrl ?: return
+    val platformId = media.platform?.id ?: "link"
+    downloadRepo.enqueueRealDownload(
+      url = directUrl,
+      title = media.title,
+      platformId = platformId,
+      qualityLabel = option.label,
+      format = option.format,
+      category = option.category,
+      mimeType = media.directMimeType,
+      userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+    )
+    refreshDownloads()
+    _uiState.update {
+      it.copy(
+        pendingQualityMedia = null,
+        showDownloadsScreen = true,
+      )
+    }
+  }
+
+  fun onOpenSharedMediaInApp(media: ResolvedMediaShare) {
+    val targetPlatform = media.platform ?: _uiState.value.activePlatform
     _uiState.update { state ->
-      val shouldFinishSplash = progress >= 55 || !state.isInitialLoading
       state.copy(
-        loadProgress = progress.coerceIn(0, 100),
+        pendingQualityMedia = null,
+        showDownloadsScreen = false,
+        activePlatform = targetPlatform,
+        visitedPlatforms = state.visitedPlatforms + targetPlatform,
+        hasConnectionError = targetPlatform in state.errorPlatforms,
+        pendingLoadRequest = PlatformLoadRequest(targetPlatform, media.originalUrl),
+      )
+    }
+  }
+
+  fun onLoadRequestConsumed(nonce: Long) {
+    _uiState.update { state ->
+      if (state.pendingLoadRequest?.nonce == nonce) {
+        state.copy(pendingLoadRequest = null)
+      } else {
+        state
+      }
+    }
+  }
+
+  fun onOpenDownloadRecord(record: DownloadRecord) {
+    downloadRepo.openDownloadedFile(record)
+  }
+
+  fun onShareDownloadRecord(record: DownloadRecord) {
+    downloadRepo.shareDownloadedFile(record)
+  }
+
+  fun onDeleteDownloadRecord(record: DownloadRecord) {
+    downloadRepo.deleteRecord(record.systemId)
+    refreshDownloads()
+  }
+
+  fun onSelectPlatform(platform: SocialPlatform) {
+    _uiState.update { state ->
+      if (state.activePlatform == platform) return@update state
+      state.copy(
+        activePlatform = platform,
+        visitedPlatforms = state.visitedPlatforms + platform,
+        hasConnectionError = platform in state.errorPlatforms,
+        loadProgress = state.platformProgress[platform] ?: 0,
+        isReelActivelyPlaying = false,
+      )
+    }
+  }
+
+  fun onProgressChanged(platform: SocialPlatform, progress: Int) {
+    val clamped = progress.coerceIn(0, 100)
+    _uiState.update { state ->
+      val updatedProgress = state.platformProgress + (platform to clamped)
+      val isActive = state.activePlatform == platform
+      val shouldFinishSplash =
+        (platform == SocialPlatform.INSTAGRAM && clamped >= 55) || !state.isInitialLoading
+      state.copy(
+        platformProgress = updatedProgress,
+        loadProgress = if (isActive) clamped else state.loadProgress,
         isInitialLoading = !shouldFinishSplash,
       )
     }
@@ -48,28 +226,35 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     _uiState.update { it.copy(isInitialLoading = false) }
   }
 
-  fun onPageStarted(url: String?) {
+  fun onPageStarted(platform: SocialPlatform, url: String?) {
     _uiState.update { state ->
+      val nextErrors = state.errorPlatforms - platform
       state.copy(
-        currentUrl = url ?: state.currentUrl,
-        hasConnectionError = false,
+        errorPlatforms = nextErrors,
+        currentUrl =
+          if (state.activePlatform == platform) url ?: state.currentUrl else state.currentUrl,
+        hasConnectionError =
+          if (state.activePlatform == platform) false else state.hasConnectionError,
       )
     }
   }
 
-  fun onPageFinished(url: String?, canGoBack: Boolean) {
+  fun onPageFinished(platform: SocialPlatform, url: String?, canGoBack: Boolean) {
     _uiState.update { state ->
+      val isActive = state.activePlatform == platform
       state.copy(
         isInitialLoading = false,
-        loadProgress = 100,
-        currentUrl = url ?: state.currentUrl,
-        canGoBack = canGoBack,
+        platformProgress = state.platformProgress + (platform to 100),
+        loadProgress = if (isActive) 100 else state.loadProgress,
+        currentUrl = if (isActive) url ?: state.currentUrl else state.currentUrl,
+        canGoBack = if (isActive) canGoBack else state.canGoBack,
       )
     }
   }
 
-  fun onNavigationStateChanged(canGoBack: Boolean, url: String?) {
+  fun onNavigationStateChanged(platform: SocialPlatform, canGoBack: Boolean, url: String?) {
     _uiState.update { state ->
+      if (state.activePlatform != platform) return@update state
       state.copy(
         canGoBack = canGoBack,
         currentUrl = url ?: state.currentUrl,
@@ -77,19 +262,26 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun onMainFrameError() {
+  fun onMainFrameError(platform: SocialPlatform) {
     _uiState.update { state ->
+      val nextErrors = state.errorPlatforms + platform
+      val isActive = state.activePlatform == platform
       state.copy(
         isInitialLoading = false,
-        loadProgress = 100,
-        hasConnectionError = true,
+        errorPlatforms = nextErrors,
+        platformProgress = state.platformProgress + (platform to 100),
+        loadProgress = if (isActive) 100 else state.loadProgress,
+        hasConnectionError = if (isActive) true else state.hasConnectionError,
       )
     }
   }
 
   fun onRetryRequested() {
     _uiState.update { state ->
+      val active = state.activePlatform
       state.copy(
+        errorPlatforms = state.errorPlatforms - active,
+        platformProgress = state.platformProgress + (active to 10),
         hasConnectionError = false,
         loadProgress = 10,
       )
@@ -148,11 +340,13 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun onReelStateChanged(isPlaying: Boolean) {
+  fun onReelStateChanged(platform: SocialPlatform, isPlaying: Boolean) {
+    if (_uiState.value.activePlatform != platform) return
     _uiState.update { it.copy(isReelActivelyPlaying = isPlaying) }
   }
 
-  fun onReelWatchTick(seconds: Int, reelId: String) {
+  fun onReelWatchTick(platform: SocialPlatform, seconds: Int, reelId: String) {
+    if (_uiState.value.activePlatform != platform) return
     tickSeq += 1
     val eventId = "ev_${tickSeq}_${System.currentTimeMillis()}"
     val event =

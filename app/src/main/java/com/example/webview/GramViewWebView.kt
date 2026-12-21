@@ -29,7 +29,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,19 +47,23 @@ import com.example.R
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun InstagramWebViewContainer(
+fun MultiPlatformWebViewHost(
+  activePlatform: SocialPlatform,
+  visitedPlatforms: Set<SocialPlatform>,
+  pendingLoadRequest: PlatformLoadRequest?,
   viewModel: GramViewViewModel,
-  onWebViewReady: (WebView) -> Unit,
+  onActiveWebViewChanged: (WebView?) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+  val webViewCache = remember { mutableStateMapOf<SocialPlatform, WebView>() }
 
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var fullscreenCustomView by remember { mutableStateOf<View?>(null) }
   var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-  // Zero-permission Android Photo Picker for Stories, Posts, Reels, and DMs uploads
+  // Zero-permission Android Photo Picker for uploads across Instagram, Facebook, YouTube, Snapchat
   val singleMediaPicker =
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
       pendingFileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
@@ -75,210 +82,79 @@ fun InstagramWebViewContainer(
       pendingFileCallback = null
     }
 
-  val webView = remember {
-    WebView(context).apply {
-      layoutParams =
-        ViewGroup.LayoutParams(
-          ViewGroup.LayoutParams.MATCH_PARENT,
-          ViewGroup.LayoutParams.MATCH_PARENT,
-        )
+  fun launchFilePicker(
+    filePathCallback: ValueCallback<Array<Uri>>?,
+    fileChooserParams: WebChromeClient.FileChooserParams?,
+  ): Boolean {
+    pendingFileCallback?.onReceiveValue(null)
+    pendingFileCallback = filePathCallback
 
-      // Let WebView manage its own compositor layer for smooth Reels and emulator compatibility
-      isVerticalScrollBarEnabled = false
-      isHorizontalScrollBarEnabled = false
-      overScrollMode = View.OVER_SCROLL_NEVER
-      isFocusable = true
-      isFocusableInTouchMode = true
-      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+    val acceptTypes = fileChooserParams?.acceptTypes.orEmpty().joinToString(",").lowercase()
+    val allowMultiple =
+      fileChooserParams?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+
+    return runCatching {
+        when {
+          acceptTypes.contains("image") && !acceptTypes.contains("video") -> {
+            val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            if (allowMultiple) multiMediaPicker.launch(req) else singleMediaPicker.launch(req)
+          }
+          acceptTypes.contains("video") && !acceptTypes.contains("image") -> {
+            val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+            if (allowMultiple) multiMediaPicker.launch(req) else singleMediaPicker.launch(req)
+          }
+          acceptTypes.isEmpty() || acceptTypes.contains("image") || acceptTypes.contains("video") -> {
+            val req =
+              PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            if (allowMultiple) multiMediaPicker.launch(req) else singleMediaPicker.launch(req)
+          }
+          else -> documentPicker.launch(arrayOf("*/*"))
+        }
+        true
       }
-
-      val cookieManager = CookieManager.getInstance()
-      cookieManager.setAcceptCookie(true)
-      cookieManager.setAcceptThirdPartyCookies(this, true)
-
-      settings.apply {
-        javaScriptEnabled = true
-        domStorageEnabled = true
-        loadsImagesAutomatically = true
-        mediaPlaybackRequiresUserGesture = false
-        useWideViewPort = true
-        loadWithOverviewMode = true
-        setSupportZoom(false)
-        builtInZoomControls = false
-        displayZoomControls = false
-        allowFileAccess = true
-        allowContentAccess = true
-        javaScriptCanOpenWindowsAutomatically = true
-        setSupportMultipleWindows(false)
-        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        cacheMode = WebSettings.LOAD_DEFAULT
-        userAgentString = InstagramWebConfig.MOBILE_CHROME_USER_AGENT
+      .getOrElse {
+        pendingFileCallback?.onReceiveValue(null)
+        pendingFileCallback = null
+        false
       }
+  }
 
-      addJavascriptInterface(
-        object {
-          @JavascriptInterface
-          fun onReelStateChanged(isPlaying: Boolean) {
-            post { viewModel.onReelStateChanged(isPlaying) }
-          }
-
-          @JavascriptInterface
-          fun onReelWatchTick(seconds: Int, reelId: String?) {
-            val safeSeconds = if (seconds > 0) seconds else 5
-            val safeId = reelId?.takeIf { it.isNotBlank() } ?: "reel_feed"
-            post { viewModel.onReelWatchTick(safeSeconds, safeId) }
-          }
-        },
-        "GramViewBridge",
-      )
-
-      webViewClient =
-        object : WebViewClient() {
-          override fun shouldOverrideUrlLoading(
-            view: WebView?,
-            request: WebResourceRequest?,
-          ): Boolean {
-            val url = request?.url?.toString() ?: return false
-            return handleUrlRouting(context, view, url)
-          }
-
-          @Deprecated("Deprecated in Java")
-          override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-            if (url == null) return false
-            return handleUrlRouting(context, view, url)
-          }
-
-          override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            super.onPageStarted(view, url, favicon)
-            viewModel.onPageStarted(url)
-          }
-
-          override fun onPageCommitVisible(view: WebView?, url: String?) {
-            super.onPageCommitVisible(view, url)
-            view?.evaluateJavascript(InstagramWebConfig.ENHANCEMENT_JS, null)
-            viewModel.onFirstContentVisible()
-          }
-
-          override fun onPageFinished(view: WebView?, url: String?) {
-            super.onPageFinished(view, url)
-            view?.evaluateJavascript(InstagramWebConfig.ENHANCEMENT_JS, null)
-            InstagramWebConfig.flushCookiesSafely()
-            viewModel.onPageFinished(url, view?.canGoBack() == true)
-          }
-
-          override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-            super.doUpdateVisitedHistory(view, url, isReload)
-            view?.evaluateJavascript(InstagramWebConfig.ENHANCEMENT_JS, null)
-            viewModel.onNavigationStateChanged(view?.canGoBack() == true, url)
-          }
-
-          override fun onReceivedError(
-            view: WebView?,
-            request: WebResourceRequest?,
-            error: WebResourceError?,
-          ) {
-            super.onReceivedError(view, request, error)
-            if (request?.isForMainFrame == true) {
-              viewModel.onMainFrameError()
-            }
-          }
-        }
-
-      webChromeClient =
-        object : WebChromeClient() {
-          override fun onProgressChanged(view: WebView?, newProgress: Int) {
-            super.onProgressChanged(view, newProgress)
-            viewModel.onProgressChanged(newProgress)
-          }
-
-          override fun onShowFileChooser(
-            webView: WebView?,
-            filePathCallback: ValueCallback<Array<Uri>>?,
-            fileChooserParams: FileChooserParams?,
-          ): Boolean {
-            pendingFileCallback?.onReceiveValue(null)
-            pendingFileCallback = filePathCallback
-
-            val acceptTypes = fileChooserParams?.acceptTypes.orEmpty().joinToString(",").lowercase()
-            val allowMultiple =
-              fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-
-            return runCatching {
-                when {
-                  acceptTypes.contains("image") && !acceptTypes.contains("video") -> {
-                    val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    if (allowMultiple) multiMediaPicker.launch(req) else singleMediaPicker.launch(req)
-                  }
-                  acceptTypes.contains("video") && !acceptTypes.contains("image") -> {
-                    val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                    if (allowMultiple) multiMediaPicker.launch(req) else singleMediaPicker.launch(req)
-                  }
-                  acceptTypes.isEmpty() || acceptTypes.contains("image") || acceptTypes.contains("video") -> {
-                    val req =
-                      PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                    if (allowMultiple) multiMediaPicker.launch(req) else singleMediaPicker.launch(req)
-                  }
-                  else -> {
-                    documentPicker.launch(arrayOf("*/*"))
-                  }
-                }
-                true
-              }
-              .getOrElse {
-                pendingFileCallback?.onReceiveValue(null)
-                pendingFileCallback = null
-                false
-              }
-          }
-
-          override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-            if (fullscreenCustomView != null) {
-              callback?.onCustomViewHidden()
-              return
-            }
-            fullscreenCustomView = view
-            fullscreenCallback = callback
-            viewModel.onFullscreenChanged(true)
-          }
-
-          override fun onHideCustomView() {
-            fullscreenCustomView = null
-            fullscreenCallback?.onCustomViewHidden()
-            fullscreenCallback = null
-            viewModel.onFullscreenChanged(false)
-          }
-        }
-
-      setDownloadListener(
-        DownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-          enqueueDownload(context, url, userAgent, contentDisposition, mimetype)
-        }
-      )
-
-      loadUrl(InstagramWebConfig.HOME_URL)
+  // Pause media and WebViews for inactive platforms whenever the active tab changes
+  LaunchedEffect(activePlatform, webViewCache.size) {
+    webViewCache.forEach { (platform, wv) ->
+      if (platform == activePlatform) {
+        wv.visibility = View.VISIBLE
+        wv.onResume()
+        wv.resumeTimers()
+        wv.requestFocus()
+        onActiveWebViewChanged(wv)
+      } else {
+        wv.evaluateJavascript(SocialPlatformConfig.PAUSE_ALL_MEDIA_JS, null)
+        wv.onPause()
+        wv.visibility = View.GONE
+      }
     }
   }
 
-  DisposableEffect(webView) {
-    onWebViewReady(webView)
-    onDispose {
-      InstagramWebConfig.flushCookiesSafely()
-      webView.stopLoading()
-      webView.destroy()
-    }
+  LaunchedEffect(pendingLoadRequest, webViewCache.size) {
+    val req = pendingLoadRequest ?: return@LaunchedEffect
+    val targetWv = webViewCache[req.platform] ?: return@LaunchedEffect
+    targetWv.loadUrl(req.url)
+    viewModel.onLoadRequestConsumed(req.nonce)
   }
 
-  DisposableEffect(lifecycleOwner, webView) {
+  DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> {
-          webView.onResume()
-          webView.resumeTimers()
+          webViewCache[activePlatform]?.let { active ->
+            active.onResume()
+            active.resumeTimers()
+          }
         }
         Lifecycle.Event.ON_PAUSE -> {
           InstagramWebConfig.flushCookiesSafely()
-          webView.onPause()
+          webViewCache.values.forEach { it.onPause() }
         }
         Lifecycle.Event.ON_STOP -> {
           InstagramWebConfig.flushCookiesSafely()
@@ -290,11 +166,210 @@ fun InstagramWebViewContainer(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
+  DisposableEffect(Unit) {
+    onDispose {
+      InstagramWebConfig.flushCookiesSafely()
+      webViewCache.values.forEach { wv ->
+        wv.stopLoading()
+        wv.destroy()
+      }
+      webViewCache.clear()
+    }
+  }
+
   Box(modifier = modifier.fillMaxSize()) {
-    AndroidView(
-      factory = { webView },
-      modifier = Modifier.fillMaxSize().testTag("instagram_webview"),
-    )
+    visitedPlatforms.forEach { platform ->
+      key(platform) {
+        val enhancementJs = remember(platform) { SocialPlatformConfig.buildEnhancementJs(platform) }
+      val platformWebView =
+        remember(platform) {
+          WebView(context).apply {
+            layoutParams =
+              ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+              )
+            visibility = if (platform == activePlatform) View.VISIBLE else View.GONE
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isFocusable = true
+            isFocusableInTouchMode = true
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+              setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(this, true)
+
+              settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                loadsImagesAutomatically = true
+                mediaPlaybackRequiresUserGesture = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                textZoom = 100
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                allowFileAccess = true
+                allowContentAccess = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(false)
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                cacheMode = WebSettings.LOAD_DEFAULT
+                userAgentString = InstagramWebConfig.MOBILE_CHROME_USER_AGENT
+              }
+
+            addJavascriptInterface(
+              object {
+                @JavascriptInterface
+                fun onReelStateChanged(isPlaying: Boolean) {
+                  post { viewModel.onReelStateChanged(platform, isPlaying) }
+                }
+
+                @JavascriptInterface
+                fun onReelWatchTick(seconds: Int, reelId: String?) {
+                  val safeSeconds = if (seconds > 0) seconds else 5
+                  val safeId = reelId?.takeIf { it.isNotBlank() } ?: "${platform.id}_reel_feed"
+                  post { viewModel.onReelWatchTick(platform, safeSeconds, safeId) }
+                }
+              },
+              "GramViewBridge",
+            )
+
+            webViewClient =
+              object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                  view: WebView?,
+                  request: WebResourceRequest?,
+                ): Boolean {
+                  val url = request?.url?.toString() ?: return false
+                  return handleUrlRouting(context, platform, view, url)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                  if (url == null) return false
+                  return handleUrlRouting(context, platform, view, url)
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                  super.onPageStarted(view, url, favicon)
+                  viewModel.onPageStarted(platform, url)
+                }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                  super.onPageCommitVisible(view, url)
+                  view?.evaluateJavascript(enhancementJs, null)
+                  viewModel.onFirstContentVisible()
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                  super.onPageFinished(view, url)
+                  view?.evaluateJavascript(enhancementJs, null)
+                  InstagramWebConfig.flushCookiesSafely()
+                  viewModel.onPageFinished(platform, url, view?.canGoBack() == true)
+                }
+
+                override fun doUpdateVisitedHistory(
+                  view: WebView?,
+                  url: String?,
+                  isReload: Boolean,
+                ) {
+                  super.doUpdateVisitedHistory(view, url, isReload)
+                  view?.evaluateJavascript(enhancementJs, null)
+                  viewModel.onNavigationStateChanged(platform, view?.canGoBack() == true, url)
+                }
+
+                override fun onReceivedError(
+                  view: WebView?,
+                  request: WebResourceRequest?,
+                  error: WebResourceError?,
+                ) {
+                  super.onReceivedError(view, request, error)
+                  if (request?.isForMainFrame == true) {
+                    viewModel.onMainFrameError(platform)
+                  }
+                }
+              }
+
+            webChromeClient =
+              object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                  super.onProgressChanged(view, newProgress)
+                  if (newProgress >= 45) {
+                    view?.evaluateJavascript(enhancementJs, null)
+                  }
+                  viewModel.onProgressChanged(platform, newProgress)
+                }
+
+                override fun onShowFileChooser(
+                  webView: WebView?,
+                  filePathCallback: ValueCallback<Array<Uri>>?,
+                  fileChooserParams: FileChooserParams?,
+                ): Boolean = launchFilePicker(filePathCallback, fileChooserParams)
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                  if (fullscreenCustomView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                  }
+                  fullscreenCustomView = view
+                  fullscreenCallback = callback
+                  viewModel.onFullscreenChanged(true)
+                }
+
+                override fun onHideCustomView() {
+                  fullscreenCustomView = null
+                  fullscreenCallback?.onCustomViewHidden()
+                  fullscreenCallback = null
+                  viewModel.onFullscreenChanged(false)
+                }
+              }
+
+            setDownloadListener(
+              DownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+                if (!url.isNullOrBlank()) {
+                  viewModel.onDownloadFromWebView(
+                    platform = platform,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimetype,
+                  )
+                }
+              }
+            )
+
+            loadUrl(platform.homeUrl)
+          }
+        }
+
+      DisposableEffect(platform, platformWebView) {
+        webViewCache[platform] = platformWebView
+        if (platform == activePlatform) {
+          onActiveWebViewChanged(platformWebView)
+        }
+        onDispose { }
+      }
+
+      AndroidView(
+        factory = { platformWebView },
+        update = { wv ->
+          wv.visibility = if (platform == activePlatform) View.VISIBLE else View.GONE
+        },
+        modifier =
+            Modifier.fillMaxSize()
+              .testTag(
+                if (platform == SocialPlatform.INSTAGRAM) "instagram_webview"
+                else "platform_${platform.id}_webview"
+              ),
+        )
+      }
+    }
 
     fullscreenCustomView?.let { customView ->
       AndroidView(
@@ -316,8 +391,13 @@ fun InstagramWebViewContainer(
   }
 }
 
-private fun handleUrlRouting(context: Context, webView: WebView?, url: String): Boolean {
-  return when (val action = InstagramWebConfig.resolveUrlAction(url)) {
+private fun handleUrlRouting(
+  context: Context,
+  platform: SocialPlatform,
+  webView: WebView?,
+  url: String,
+): Boolean {
+  return when (val action = SocialPlatformConfig.resolveUrlAction(platform, url)) {
     InstagramWebConfig.UrlAction.AllowInWebView -> false
     is InstagramWebConfig.UrlAction.LoadRedirectUrl -> {
       webView?.loadUrl(action.url)
