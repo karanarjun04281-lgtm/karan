@@ -1,6 +1,6 @@
 {
   "name": "Arena Instagram",
-  "description": "Full-screen Instagram experience with scroll-based Reel Stars rewards and direct StarWin sync.",
+  "description": "Multi-platform Reels viewer (Instagram, Facebook, YouTube, Snapchat) with strict scroll-based Reel Stars sync, auto-batch reel downloader, vertical Short-Reel player, Delete All, and YouTube-style APK Share Sheet.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
