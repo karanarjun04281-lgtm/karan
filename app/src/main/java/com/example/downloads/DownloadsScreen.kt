@@ -1,14 +1,19 @@
 package com.example.downloads
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,19 +21,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -43,7 +57,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +79,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URL
 
 private val DownloadsBg = Color(0xFF0E0F14)
 private val DownloadsSurface = Color(0xFF171923)
@@ -78,15 +101,18 @@ fun DownloadsScreen(
   onBack: () -> Unit,
   onGrabCurrentVideo: () -> Unit,
   onSubmitLink: (String) -> Unit,
+  onOpenReelsPlayer: (List<DownloadRecord>, Int) -> Unit,
   onOpenFile: (DownloadRecord) -> Unit,
   onShareFile: (DownloadRecord) -> Unit,
   onDeleteFile: (DownloadRecord) -> Unit,
+  onDeleteAllFiles: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
 
   var selectedFilter by remember { mutableStateOf(DownloadFilter.ALL) }
   var showPasteBox by remember { mutableStateOf(false) }
+  var showDeleteAllDialog by remember { mutableStateOf(false) }
   var pastedUrl by remember { mutableStateOf("") }
 
   val filteredDownloads =
@@ -102,6 +128,11 @@ fun DownloadsScreen(
               it.status == DownloadStatus.PAUSED
           }
       }
+    }
+
+  val reelGridItems =
+    remember(downloads) {
+      downloads.filter { it.category == MediaCategory.VIDEO }
     }
 
   Surface(
@@ -134,7 +165,7 @@ fun DownloadsScreen(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
               )
               Text(
-                text = "${downloads.size} files saved in Downloads/ArenaInstagram",
+                text = "${downloads.size} items · Short Reel Format",
                 color = Color(0xFF9AA1B5),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
@@ -251,37 +282,80 @@ fun DownloadsScreen(
         }
       }
 
-      // Filter chips
+      // Filter chips + Delete All button (right side)
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        DownloadFilter.entries.forEach { filter ->
-          FilterChip(
-            selected = selectedFilter == filter,
-            onClick = { selectedFilter = filter },
-            label = {
-              Text(
-                text = filter.label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-              )
-            },
-            colors =
-              FilterChipDefaults.filterChipColors(
-                selectedContainerColor = AccentRed.copy(alpha = 0.22f),
-                selectedLabelColor = Color(0xFFFF8F8F),
-                containerColor = DownloadsSurface,
-                labelColor = Color(0xFFB5BBD0),
-              ),
-            border =
-              FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = selectedFilter == filter,
-                selectedBorderColor = AccentRed,
-                borderColor = DownloadsBorder,
-              ),
-            modifier = Modifier.testTag("download_filter_${filter.name.lowercase()}"),
-          )
+        Row(
+          modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          DownloadFilter.entries.forEach { filter ->
+            FilterChip(
+              selected = selectedFilter == filter,
+              onClick = { selectedFilter = filter },
+              label = {
+                Text(
+                  text = filter.label,
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                )
+              },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = AccentRed.copy(alpha = 0.22f),
+                  selectedLabelColor = Color(0xFFFF8F8F),
+                  containerColor = DownloadsSurface,
+                  labelColor = Color(0xFFB5BBD0),
+                ),
+              border =
+                FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = selectedFilter == filter,
+                  selectedBorderColor = AccentRed,
+                  borderColor = DownloadsBorder,
+                ),
+              modifier = Modifier.testTag("download_filter_${filter.name.lowercase()}"),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        val canDeleteAll = downloads.isNotEmpty()
+        Surface(
+          color = if (canDeleteAll) AccentRed.copy(alpha = 0.16f) else DownloadsSurface,
+          shape = RoundedCornerShape(8.dp),
+          border =
+            BorderStroke(
+              1.dp,
+              if (canDeleteAll) AccentRed.copy(alpha = 0.7f) else DownloadsBorder,
+            ),
+          modifier =
+            Modifier.height(32.dp)
+              .clip(RoundedCornerShape(8.dp))
+              .clickable(enabled = canDeleteAll) { showDeleteAllDialog = true }
+              .testTag("delete_all_downloads_button"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.DeleteSweep,
+              contentDescription = "Delete all",
+              tint = if (canDeleteAll) Color(0xFFFF8F8F) else Color(0xFF5D647A),
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = "Delete All",
+              color = if (canDeleteAll) Color(0xFFFFB2B2) else Color(0xFF5D647A),
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              maxLines = 1,
+            )
+          }
         }
       }
 
@@ -313,6 +387,65 @@ fun DownloadsScreen(
             )
           }
         }
+      } else if (selectedFilter == DownloadFilter.ALL && reelGridItems.isNotEmpty()) {
+        // Vertical Short-Reel 2-column grid for ALL tab — tap any card to swipe through Reels!
+        Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "All Reels (${reelGridItems.size})",
+              color = Color(0xFFD0D4E4),
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            )
+            Surface(
+              color = AccentRed.copy(alpha = 0.2f),
+              shape = RoundedCornerShape(50),
+              border = BorderStroke(1.dp, AccentRed),
+              modifier =
+                Modifier.clip(RoundedCornerShape(50))
+                  .clickable { onOpenReelsPlayer(reelGridItems, 0) }
+                  .testTag("watch_all_reels_button"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.PlayArrow,
+                  contentDescription = null,
+                  tint = Color(0xFFFF8F8F),
+                  modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                  text = "Watch Reels",
+                  color = Color(0xFFFFB2B2),
+                  fontSize = 11.sp,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+            }
+          }
+
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f).testTag("all_reels_grid"),
+          ) {
+            itemsIndexed(reelGridItems, key = { _, item -> item.systemId }) { index, record ->
+              ReelThumbnailCard(
+                record = record,
+                onClick = { onOpenReelsPlayer(reelGridItems, index) },
+                onDelete = { onDeleteFile(record) },
+              )
+            }
+          }
+        }
       } else {
         LazyColumn(
           modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp),
@@ -321,7 +454,14 @@ fun DownloadsScreen(
           items(filteredDownloads, key = { it.systemId }) { record ->
             DownloadRecordCard(
               record = record,
-              onOpen = { onOpenFile(record) },
+              onOpen = {
+                if (record.category == MediaCategory.VIDEO && record.status == DownloadStatus.SAVED_LINK) {
+                  val idx = reelGridItems.indexOfFirst { it.systemId == record.systemId }.coerceAtLeast(0)
+                  onOpenReelsPlayer(reelGridItems, idx)
+                } else {
+                  onOpenFile(record)
+                }
+              },
               onShare = { onShareFile(record) },
               onDelete = { onDeleteFile(record) },
             )
@@ -329,6 +469,213 @@ fun DownloadsScreen(
           item { Spacer(modifier = Modifier.height(16.dp)) }
         }
       }
+    }
+
+    if (showDeleteAllDialog) {
+      AlertDialog(
+        onDismissRequest = { showDeleteAllDialog = false },
+        containerColor = DownloadsSurface,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFB5BBD0),
+        title = {
+          Text(
+            text = "Delete all items?",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+          )
+        },
+        text = {
+          Text(
+            text = "All ${downloads.size} downloaded and saved reels will be removed from this list.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              showDeleteAllDialog = false
+              onDeleteAllFiles()
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.testTag("confirm_delete_all_button"),
+          ) {
+            Text(text = "Delete All", fontWeight = FontWeight.Bold)
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = { showDeleteAllDialog = false },
+            modifier = Modifier.testTag("cancel_delete_all_button"),
+          ) {
+            Text(text = "Cancel", color = Color(0xFFB5BBD0))
+          }
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun ReelThumbnailCard(
+  record: DownloadRecord,
+  onClick: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  var thumbBitmap by remember(record.thumbnailUrl) { mutableStateOf<ImageBitmap?>(null) }
+  LaunchedEffect(record.thumbnailUrl) {
+    val url = record.thumbnailUrl
+    if (!url.isNullOrBlank()) {
+      thumbBitmap =
+        withContext(Dispatchers.IO) {
+          runCatching {
+              URL(url).openStream().use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+              }
+            }
+            .getOrNull()
+        }
+    }
+  }
+
+  val platformColor =
+    when (record.platformId.lowercase()) {
+      "fb" -> Color(0xFF1877F2)
+      "yt" -> Color(0xFFFF0033)
+      "sc" -> Color(0xFFE5CF00)
+      "ig" -> Color(0xFFDD2A7B)
+      else -> Color(0xFF5A627A)
+    }
+
+  val isOffline = record.status == DownloadStatus.COMPLETED
+
+  Box(
+    modifier =
+      Modifier.fillMaxWidth()
+        .aspectRatio(9f / 14f)
+        .clip(RoundedCornerShape(12.dp))
+        .background(
+          Brush.verticalGradient(
+            listOf(platformColor.copy(alpha = 0.25f), Color(0xFF151822), Color(0xFF0B0D12))
+          )
+        )
+        .clickable(onClick = onClick)
+        .testTag("reel_grid_card_${record.systemId}"),
+  ) {
+    val bmp = thumbBitmap
+    if (bmp != null) {
+      Image(
+        bitmap = bmp,
+        contentDescription = record.title,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+      )
+    } else {
+      Icon(
+        imageVector = Icons.Rounded.Videocam,
+        contentDescription = null,
+        tint = platformColor.copy(alpha = 0.7f),
+        modifier = Modifier.size(42.dp).align(Alignment.Center),
+      )
+    }
+
+    // Play pill center
+    Box(
+      modifier =
+        Modifier.size(38.dp)
+          .align(Alignment.Center)
+          .clip(CircleShape)
+          .background(Color(0x88000000)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.PlayArrow,
+        contentDescription = "Play reel",
+        tint = Color.White,
+        modifier = Modifier.size(24.dp),
+      )
+    }
+
+    // Top row: Platform + Status badges + Delete
+    Row(
+      modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(6.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(color = platformColor, shape = RoundedCornerShape(5.dp)) {
+          Text(
+            text = record.platformId.uppercase(),
+            color = if (record.platformId == "sc") Color.Black else Color.White,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+          )
+        }
+        Surface(
+          color = if (isOffline) Color(0xFF1F7A53) else Color(0xCC242838),
+          shape = RoundedCornerShape(5.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+          ) {
+            if (isOffline) {
+              Icon(
+                imageVector = Icons.Rounded.DownloadDone,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(10.dp),
+              )
+              Spacer(modifier = Modifier.width(2.dp))
+            }
+            Text(
+              text =
+                when (record.status) {
+                  DownloadStatus.COMPLETED -> "OFFLINE"
+                  DownloadStatus.RUNNING, DownloadStatus.PENDING -> "DL…"
+                  DownloadStatus.SAVED_LINK -> "REEL"
+                  else -> record.format
+                },
+              color = Color.White,
+              fontSize = 8.5.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
+
+      Box(
+        modifier =
+          Modifier.size(24.dp)
+            .clip(CircleShape)
+            .background(Color(0x99000000))
+            .clickable(onClick = onDelete),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.DeleteOutline,
+          contentDescription = "Delete",
+          tint = Color(0xFFFFA5A5),
+          modifier = Modifier.size(14.dp),
+        )
+      }
+    }
+
+    // Bottom gradient + title
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .align(Alignment.BottomCenter)
+          .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000))))
+          .padding(horizontal = 8.dp, vertical = 8.dp),
+    ) {
+      Text(
+        text = record.title.ifBlank { record.fileName },
+        color = Color.White,
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 14.sp),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }
@@ -432,7 +779,8 @@ private fun DownloadRecordCard(
         Text(
           text =
             when (record.status) {
-              DownloadStatus.COMPLETED -> "Completed"
+              DownloadStatus.COMPLETED -> "Offline Ready"
+              DownloadStatus.SAVED_LINK -> "Saved Reel"
               DownloadStatus.RUNNING -> "Downloading…"
               DownloadStatus.PENDING -> "Starting…"
               DownloadStatus.PAUSED -> "Paused"
@@ -441,6 +789,7 @@ private fun DownloadRecordCard(
           color =
             when (record.status) {
               DownloadStatus.COMPLETED -> Color(0xFF34D399)
+              DownloadStatus.SAVED_LINK -> Color(0xFF93C5FD)
               DownloadStatus.FAILED -> Color(0xFFFF7A7A)
               else -> Color(0xFFFBBF24)
             },
@@ -448,7 +797,7 @@ private fun DownloadRecordCard(
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-          if (record.status == DownloadStatus.COMPLETED) {
+          if (record.status == DownloadStatus.COMPLETED || record.status == DownloadStatus.SAVED_LINK) {
             IconButton(
               onClick = onOpen,
               modifier = Modifier.testTag("open_download_${record.systemId}"),
@@ -487,6 +836,7 @@ private fun DownloadRecordCard(
 }
 
 private fun formatSizeLine(record: DownloadRecord): String {
+  if (record.status == DownloadStatus.SAVED_LINK) return "Short Reel"
   val total = record.bytesTotal
   val done = record.bytesDownloaded
   return when {

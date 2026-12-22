@@ -500,6 +500,7 @@ object SocialPlatformConfig {
           }
 
           function awardOneStar(key) {
+            if (window.__gvBatchScrolling) return false;
             var now = Date.now();
             if (!hasRecentUserScroll() || now - lastAwardAt < 650) return false;
             lastAwardAt = now;
@@ -516,6 +517,7 @@ object SocialPlatformConfig {
           }
 
           function markUserScrolled() {
+            if (window.__gvBatchScrolling) return;
             if (!isShortFormPath()) return;
             lastUserScrollAt = Date.now();
             scheduleChecks();

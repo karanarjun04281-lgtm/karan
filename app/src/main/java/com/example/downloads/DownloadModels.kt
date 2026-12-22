@@ -42,7 +42,16 @@ enum class DownloadStatus {
   PAUSED,
   COMPLETED,
   FAILED,
+  SAVED_LINK,
 }
+
+data class CapturedReelItem(
+  val platformId: String,
+  val pageUrl: String,
+  val videoUrl: String?,
+  val title: String,
+  val thumbnailUrl: String?,
+)
 
 data class DownloadRecord(
   val systemId: Long,
@@ -58,6 +67,8 @@ data class DownloadRecord(
   val bytesDownloaded: Long = 0L,
   val bytesTotal: Long = -1L,
   val localUri: String? = null,
+  val isReel: Boolean = false,
+  val thumbnailUrl: String? = null,
 )
 
 data class ResolvedMediaShare(

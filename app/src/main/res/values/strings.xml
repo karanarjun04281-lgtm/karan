@@ -15,7 +15,7 @@
     <string name="cd_retry_icon">Retry icon</string>
 
     <string name="reel_stars_title">Reel Stars</string>
-    <string name="open_site_button">Open Site</string>
+    <string name="open_site_button">Tap Play Games &amp; Earn</string>
     <string name="arena_portal_title">InstaVault Arena</string>
     <string name="close_portal">Back to Reels</string>
     <string name="star_earned_badge">+1</string>
@@ -42,5 +42,5 @@
     <string name="save_path_label">Downloads/ArenaInstagram/</string>
     <string name="paste_url_hint">Paste video or audio link (https://…)</string>
     <string name="resolve_link_button">Check Link</string>
-    <string name="cd_share_app_link">Share current link</string>
+    <string name="cd_share_app_link">Share app APK</string>
 </resources>

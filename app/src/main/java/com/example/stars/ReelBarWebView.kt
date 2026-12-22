@@ -400,26 +400,31 @@ private fun ShareBarChip(
 ) {
   Box(
     modifier =
-      Modifier.minimumInteractiveComponentSize()
-        .clip(CircleShape)
+      Modifier.height(38.dp)
+        .padding(start = 2.dp, end = 2.dp)
+        .clip(RoundedCornerShape(9.dp))
         .clickable(onClick = onClick)
-        .padding(horizontal = 4.dp, vertical = 4.dp)
         .testTag("top_bar_share_button"),
     contentAlignment = Alignment.Center,
   ) {
-    Box(
-      modifier =
-        Modifier.size(22.dp)
-          .clip(CircleShape)
-          .background(if (onDarkBackground) Color(0xFF272A38) else Color(0xFFE9EBF2)),
-      contentAlignment = Alignment.Center,
+    Surface(
+      shape = RoundedCornerShape(9.dp),
+      color = if (onDarkBackground) Color(0xFF1F2638) else Color(0xFF141824),
+      border =
+        BorderStroke(
+          1.4.dp,
+          if (onDarkBackground) Color(0xFF5A6585) else Color(0xFF0A0D14),
+        ),
+      modifier = Modifier.size(32.dp),
     ) {
-      Icon(
-        imageVector = Icons.Rounded.Share,
-        contentDescription = stringResource(R.string.cd_share_app_link),
-        tint = if (onDarkBackground) Color.White else Color(0xFF1F2330),
-        modifier = Modifier.size(13.dp),
-      )
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = Icons.Rounded.Share,
+          contentDescription = stringResource(R.string.cd_share_app_link),
+          tint = Color.White,
+          modifier = Modifier.size(18.dp),
+        )
+      }
     }
   }
 }
@@ -432,10 +437,10 @@ private fun PlatformBarToggleChip(
 ) {
   Box(
     modifier =
-      Modifier.minimumInteractiveComponentSize()
+      Modifier.height(38.dp)
+        .width(26.dp)
         .clip(CircleShape)
         .clickable(onClick = onClick)
-        .padding(horizontal = 4.dp, vertical = 4.dp)
         .testTag("toggle_platform_bar_button"),
     contentAlignment = Alignment.Center,
   ) {
@@ -612,11 +617,12 @@ private fun NativeReelStarsFallbackBar(
           Spacer(modifier = Modifier.width(5.dp))
           Text(
             text = stringResource(R.string.open_site_button),
-            color = Color(0xFFF3F4F8),
+            color = Color.White,
             style =
               MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 10.sp,
+                letterSpacing = (-0.2).sp,
               ),
             maxLines = 1,
           )
@@ -823,20 +829,54 @@ private val BAR_BRIDGE_JS =
       } catch (e) {}
     }
 
+    function updatePlayGamesLabel(root) {
+      try {
+        if (!root) return;
+        var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        var node;
+        while ((node = walker.nextNode())) {
+          var val = (node.nodeValue || '').trim();
+          if (val === 'Play Games' || val === 'Tap Play Games & Earn') {
+            if (val !== 'Tap Play Games & Earn') {
+              node.nodeValue = 'Tap Play Games & Earn';
+            }
+            var parent = node.parentElement;
+            if (parent) {
+              parent.style.setProperty('font-weight', '800', 'important');
+              parent.style.setProperty('color', '#0F172A', 'important');
+              parent.style.setProperty('font-size', '10.5px', 'important');
+              parent.style.setProperty('letter-spacing', '-0.25px', 'important');
+              parent.style.setProperty('white-space', 'nowrap', 'important');
+            }
+            var btn = parent && parent.closest ? parent.closest('a, button, [role="button"]') : parent;
+            if (btn) {
+              btn.style.setProperty('padding-left', '6px', 'important');
+              btn.style.setProperty('padding-right', '6px', 'important');
+              btn.style.setProperty('gap', '3px', 'important');
+              btn.style.setProperty('white-space', 'nowrap', 'important');
+              btn.style.setProperty('flex', '0 0 auto', 'important');
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
     function repositionStarButtonNextToTitle() {
       try {
         injectCompactHeaderStyle();
         if (window.__gvHideNetlifyBadges) window.__gvHideNetlifyBadges();
         var appRoot = document.getElementById('root') || document.getElementById('app') || document.body;
         if (!appRoot) return;
+        updatePlayGamesLabel(appRoot);
 
-        // Find the element containing "StarWin Arena" (or shortest leaf containing StarWin)
+        // Find the element containing "StarWin Arena" or "Reel Stars"
         var titleEl = null;
         var all = appRoot.querySelectorAll('*');
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
           var txt = (el.textContent || '').trim();
-          if (txt.toLowerCase().indexOf('starwin') !== -1 && txt.length <= 28 && el.children.length <= 2) {
+          if ((txt.toLowerCase().indexOf('starwin') !== -1 || txt.toLowerCase().indexOf('reel stars') !== -1) &&
+              txt.length <= 28 && el.children.length <= 2) {
             if (!titleEl || txt.length <= (titleEl.textContent || '').trim().length) {
               titleEl = el;
             }
@@ -860,11 +900,12 @@ private val BAR_BRIDGE_JS =
           barRow.style.setProperty('display', 'flex', 'important');
           barRow.style.setProperty('align-items', 'center', 'important');
           barRow.style.setProperty('justify-content', 'flex-start', 'important');
-          barRow.style.setProperty('gap', '12px', 'important');
-          barRow.style.setProperty('padding-right', '12px', 'important');
+          barRow.style.setProperty('gap', '6px', 'important');
+          barRow.style.setProperty('padding-left', '6px', 'important');
+          barRow.style.setProperty('padding-right', '4px', 'important');
           barRow.style.setProperty('padding-top', '0px', 'important');
           barRow.style.setProperty('padding-bottom', '0px', 'important');
-          barRow.style.setProperty('height', '44px', 'important');
+          barRow.style.setProperty('height', '42px', 'important');
           barRow.style.setProperty('min-height', '0px', 'important');
 
           for (var c = 0; c < barRow.children.length; c++) {

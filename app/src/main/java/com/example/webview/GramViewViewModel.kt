@@ -1,8 +1,11 @@
 package com.example.webview
 
 import android.app.Application
+import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.downloads.CapturedReelItem
 import com.example.downloads.DownloadRecord
 import com.example.downloads.DownloadRepository
 import com.example.downloads.MediaCategory
@@ -24,8 +27,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class GramViewViewModel(application: Application) : AndroidViewModel(application) {
-  private val rewardClient = StarWinRewardClient(application.applicationContext)
-  private val downloadRepo = DownloadRepository(application.applicationContext)
+  private val appContext = application.applicationContext
+  private val rewardClient = StarWinRewardClient(appContext)
+  private val downloadRepo = DownloadRepository(appContext)
 
   private val _uiState =
     MutableStateFlow(
@@ -40,12 +44,180 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
   private val _reelTickEvents = MutableSharedFlow<ReelWatchTickEvent>(extraBufferCapacity = 8)
   val reelTickEvents: SharedFlow<ReelWatchTickEvent> = _reelTickEvents.asSharedFlow()
 
+  private val _captureVisibleReelsTrigger =
+    MutableSharedFlow<SocialPlatform>(extraBufferCapacity = 4)
+  val captureVisibleReelsTrigger: SharedFlow<SocialPlatform> =
+    _captureVisibleReelsTrigger.asSharedFlow()
+
   private var tickSeq = 0L
+  private var lastBatchEndedAtMs = 0L
   private var pulseJob: Job? = null
   private var resolveJob: Job? = null
 
   fun onTogglePlatformBar() {
     _uiState.update { it.copy(isPlatformBarExpanded = !it.isPlatformBarExpanded) }
+  }
+
+  fun onBatchQuantityChanged(digits: String) {
+    _uiState.update { it.copy(batchQuantityText = digits) }
+  }
+
+  fun onStartOrCancelBatchDownload() {
+    val state = _uiState.value
+    if (state.batchTargetCount > 0) {
+      lastBatchEndedAtMs = System.currentTimeMillis()
+      _uiState.update {
+        it.copy(batchTargetCount = 0, batchCapturedCount = 0, batchPlatform = null)
+      }
+      Toast.makeText(appContext, "Auto save stopped", Toast.LENGTH_SHORT).show()
+      return
+    }
+    val parsed = state.batchQuantityText.toIntOrNull() ?: 5
+    val target = parsed.coerceIn(1, 50)
+    val platform = state.activePlatform
+    _uiState.update {
+      it.copy(
+        batchQuantityText = target.toString(),
+        batchTargetCount = target,
+        batchCapturedCount = 0,
+        batchPlatform = platform,
+      )
+    }
+    Toast.makeText(
+      appContext,
+      "Auto-saving $target ${platform.label} reels…",
+      Toast.LENGTH_SHORT,
+    )
+      .show()
+  }
+
+  fun onBatchReelsCaptured(
+    platform: SocialPlatform,
+    items: List<CapturedReelItem>,
+    isFinalAttempt: Boolean = false,
+    isLoginWall: Boolean = false,
+  ): Int {
+    val state = _uiState.value
+    if (state.batchTargetCount <= 0 || state.batchPlatform != platform) return 0
+
+    var remaining = (state.batchTargetCount - state.batchCapturedCount).coerceAtLeast(0)
+    var newlyCaptured = 0
+
+    for (item in items) {
+      if (remaining <= 0) break
+      val directVideo =
+        item.videoUrl?.takeIf {
+          (it.startsWith("http://") || it.startsWith("https://")) && !it.contains("googlevideo.com")
+        }
+      val keyToCheck = directVideo ?: item.pageUrl
+      if (keyToCheck.isBlank() || downloadRepo.hasSourceUrl(keyToCheck)) continue
+
+      if (directVideo != null) {
+        val enqueuedId =
+          downloadRepo.enqueueRealDownload(
+            url = directVideo,
+            title = item.title.ifBlank { "${platform.label} Reel" },
+            platformId = platform.id,
+            qualityLabel = "Reel",
+            format = "MP4",
+            category = MediaCategory.VIDEO,
+            userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+            isReel = true,
+            thumbnailUrl = item.thumbnailUrl,
+            showToast = false,
+          )
+        if (enqueuedId != null) {
+          newlyCaptured++
+          remaining--
+        }
+      } else {
+        val saved = downloadRepo.saveReelBookmark(item)
+        if (saved != null) {
+          newlyCaptured++
+          remaining--
+        }
+      }
+    }
+
+    val updatedCaptured = state.batchCapturedCount + newlyCaptured
+    val finished = updatedCaptured >= state.batchTargetCount || isFinalAttempt
+
+    if (newlyCaptured > 0) {
+      refreshDownloads()
+    }
+
+    _uiState.update { cur ->
+      cur.copy(
+        batchCapturedCount = if (finished) 0 else updatedCaptured,
+        batchTargetCount = if (finished) 0 else cur.batchTargetCount,
+        batchPlatform = if (finished) null else cur.batchPlatform,
+      )
+    }
+
+    if (finished) {
+      lastBatchEndedAtMs = System.currentTimeMillis()
+      val msg =
+        when {
+          updatedCaptured >= state.batchTargetCount ->
+            "Saved ${state.batchTargetCount} ${platform.label} reels to All!"
+          updatedCaptured > 0 ->
+            "Saved $updatedCaptured/${state.batchTargetCount} ${platform.label} reels to All!"
+          isLoginWall ->
+            "Please log in to ${platform.label} first, or try YouTube/Snapchat"
+          else ->
+            "No new ${platform.label} reels found on this page"
+        }
+      Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+    }
+    return newlyCaptured
+  }
+
+  fun onStopBatchSilent() {
+    if (_uiState.value.batchTargetCount > 0) {
+      lastBatchEndedAtMs = System.currentTimeMillis()
+    }
+    _uiState.update {
+      if (it.batchTargetCount > 0) {
+        it.copy(batchTargetCount = 0, batchCapturedCount = 0, batchPlatform = null)
+      } else {
+        it
+      }
+    }
+  }
+
+  fun onOpenReelsPlayer(reels: List<DownloadRecord>, startIndex: Int) {
+    _uiState.update {
+      it.copy(
+        activeReelsPlayerList = reels,
+        activeReelsPlayerIndex = startIndex.coerceIn(0, (reels.size - 1).coerceAtLeast(0)),
+      )
+    }
+  }
+
+  fun onCloseReelsPlayer() {
+    _uiState.update { it.copy(activeReelsPlayerIndex = null) }
+  }
+
+  fun getLocalPlayableUri(record: DownloadRecord): Uri? {
+    return downloadRepo.getPlayableLocalUri(record)
+  }
+
+  fun onOpenRecordInPlatformTab(record: DownloadRecord) {
+    val platform =
+      SocialPlatform.entries.firstOrNull { it.id.equals(record.platformId, ignoreCase = true) }
+        ?: _uiState.value.activePlatform
+    val targetUrl = record.sourceUrl.ifBlank { platform.homeUrl }
+    _uiState.update { state ->
+      state.copy(
+        activeReelsPlayerIndex = null,
+        showDownloadsScreen = false,
+        pendingQualityMedia = null,
+        activePlatform = platform,
+        visitedPlatforms = state.visitedPlatforms + platform,
+        hasConnectionError = platform in state.errorPlatforms,
+        pendingLoadRequest = PlatformLoadRequest(platform, targetUrl),
+      )
+    }
   }
 
   fun onOpenDownloads() {
@@ -54,13 +226,21 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun onCloseDownloads() {
-    _uiState.update { it.copy(showDownloadsScreen = false) }
+    _uiState.update { it.copy(showDownloadsScreen = false, activeReelsPlayerIndex = null) }
   }
 
   fun refreshDownloads() {
     viewModelScope.launch(Dispatchers.IO) {
       val list = downloadRepo.getAllRecordsWithLiveStatus()
-      _uiState.update { it.copy(downloads = list) }
+      _uiState.update { state ->
+        val updatedPlayerList =
+          if (state.activeReelsPlayerIndex != null) {
+            list.filter { it.category == MediaCategory.VIDEO }
+          } else {
+            state.activeReelsPlayerList
+          }
+        state.copy(downloads = list, activeReelsPlayerList = updatedPlayerList)
+      }
     }
   }
 
@@ -94,6 +274,7 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
       mimeType = mimeType,
       userAgent = userAgent,
       contentDisposition = contentDisposition,
+      isReel = category == MediaCategory.VIDEO,
     )
     refreshDownloads()
   }
@@ -147,6 +328,8 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
       category = option.category,
       mimeType = media.directMimeType,
       userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+      isReel = option.category == MediaCategory.VIDEO,
+      thumbnailUrl = media.thumbnailUrl,
     )
     refreshDownloads()
     _uiState.update {
@@ -194,6 +377,12 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     refreshDownloads()
   }
 
+  fun onDeleteAllDownloads() {
+    downloadRepo.deleteAllRecords()
+    refreshDownloads()
+    Toast.makeText(appContext, "All downloads deleted", Toast.LENGTH_SHORT).show()
+  }
+
   fun onSelectPlatform(platform: SocialPlatform) {
     _uiState.update { state ->
       if (state.activePlatform == platform) return@update state
@@ -203,6 +392,9 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
         hasConnectionError = platform in state.errorPlatforms,
         loadProgress = state.platformProgress[platform] ?: 0,
         isReelActivelyPlaying = false,
+        batchTargetCount = 0,
+        batchCapturedCount = 0,
+        batchPlatform = null,
       )
     }
   }
@@ -346,7 +538,12 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun onReelWatchTick(platform: SocialPlatform, seconds: Int, reelId: String) {
-    if (_uiState.value.activePlatform != platform) return
+    val snap = _uiState.value
+    if (snap.activePlatform != platform) return
+    if (seconds <= 0 || reelId.isBlank()) return
+    // Strictly block red stars during batch auto-save and briefly after it settles
+    if (snap.batchTargetCount > 0 || snap.batchPlatform != null) return
+    if (lastBatchEndedAtMs > 0L && (System.currentTimeMillis() - lastBatchEndedAtMs) < 3000L) return
     tickSeq += 1
     val eventId = "ev_${tickSeq}_${System.currentTimeMillis()}"
     val event =

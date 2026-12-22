@@ -29,20 +29,26 @@ class DownloadRepository(private val context: Context) {
     mimeType: String? = null,
     userAgent: String? = null,
     contentDisposition: String? = null,
+    isReel: Boolean = false,
+    thumbnailUrl: String? = null,
+    showToast: Boolean = true,
   ): Long? {
     if (url.isBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
       return null
     }
     return runCatching {
         val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
-        val ext = format.lowercase().takeIf { it.isNotBlank() } ?: guessed.substringAfterLast('.', "mp4")
+        val ext =
+          format.lowercase().takeIf { it.isNotBlank() }
+            ?: guessed.substringAfterLast('.', "mp4")
         val safeTitle =
           title.replace(Regex("[^A-Za-z0-9 _-]"), "")
             .trim()
             .take(42)
-            .ifBlank { guessed.substringBeforeLast('.').ifBlank { "media_${System.currentTimeMillis()}" } }
-        val fileName = "${safeTitle}_${qualityLabel.replace(" ", "")}.$ext"
-          .replace("__", "_")
+            .ifBlank {
+              guessed.substringBeforeLast('.').ifBlank { "media_${System.currentTimeMillis()}" }
+            }
+        val fileName = "${safeTitle}_${qualityLabel.replace(" ", "")}.$ext".replace("__", "_")
 
         val request =
           DownloadManager.Request(Uri.parse(url)).apply {
@@ -64,7 +70,10 @@ class DownloadRepository(private val context: Context) {
             setTitle(title.ifBlank { fileName })
             setDescription("$qualityLabel $format")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "ArenaInstagram/$fileName")
+            setDestinationInExternalPublicDir(
+              Environment.DIRECTORY_DOWNLOADS,
+              "ArenaInstagram/$fileName",
+            )
           }
 
         val id = downloadManager.enqueue(request)
@@ -80,57 +89,105 @@ class DownloadRepository(private val context: Context) {
             category = category,
             createdAtMs = System.currentTimeMillis(),
             status = DownloadStatus.PENDING,
+            isReel = isReel,
+            thumbnailUrl = thumbnailUrl,
           )
         saveRecord(record)
-        Toast.makeText(context, context.getString(R.string.download_started), Toast.LENGTH_SHORT)
-          .show()
+        if (showToast) {
+          Toast.makeText(context, context.getString(R.string.download_started), Toast.LENGTH_SHORT)
+            .show()
+        }
         id
       }
       .onFailure {
-        Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT)
-          .show()
+        if (showToast) {
+          Toast.makeText(context, context.getString(R.string.download_failed), Toast.LENGTH_SHORT)
+            .show()
+        }
       }
       .getOrNull()
+  }
+
+  fun saveReelBookmark(item: CapturedReelItem): DownloadRecord? {
+    val keyUrl = item.pageUrl.trim()
+    if (keyUrl.isBlank()) return null
+    val existing = loadSavedRecords()
+    if (existing.any { it.sourceUrl == keyUrl }) {
+      return null
+    }
+    val bookmarkId = -kotlin.math.abs(System.nanoTime().let { if (it == 0L) 1L else it })
+    val record =
+      DownloadRecord(
+        systemId = bookmarkId,
+        title = item.title.ifBlank { "${item.platformId.uppercase()} Reel" },
+        fileName = "saved_reel_${item.platformId}.link",
+        sourceUrl = keyUrl,
+        platformId = item.platformId,
+        qualityLabel = "Reel",
+        format = "SAVED",
+        category = MediaCategory.VIDEO,
+        createdAtMs = System.currentTimeMillis(),
+        status = DownloadStatus.SAVED_LINK,
+        isReel = true,
+        thumbnailUrl = item.thumbnailUrl,
+      )
+    saveRecord(record)
+    return record
+  }
+
+  fun hasSourceUrl(url: String): Boolean {
+    if (url.isBlank()) return false
+    return loadSavedRecords().any { it.sourceUrl == url }
   }
 
   fun getAllRecordsWithLiveStatus(): List<DownloadRecord> {
     val saved = loadSavedRecords()
     if (saved.isEmpty()) return emptyList()
-    val ids = saved.map { it.systemId }.toLongArray()
+    val systemIds = saved.filter { it.systemId > 0L }.map { it.systemId }.toLongArray()
     val liveMap = mutableMapOf<Long, LiveStatus>()
 
-    runCatching {
-      val query = DownloadManager.Query().setFilterById(*ids)
-      downloadManager.query(query)?.use { cursor ->
-        while (cursor.moveToNext()) {
-          liveMap[cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))] =
-            extractLiveStatus(cursor)
+    if (systemIds.isNotEmpty()) {
+      runCatching {
+        val query = DownloadManager.Query().setFilterById(*systemIds)
+        downloadManager.query(query)?.use { cursor ->
+          while (cursor.moveToNext()) {
+            liveMap[cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))] =
+              extractLiveStatus(cursor)
+          }
         }
       }
     }
 
     return saved
       .map { record ->
-        val live = liveMap[record.systemId]
-        if (live != null) {
-          record.copy(
-            status = live.status,
-            bytesDownloaded = live.downloaded,
-            bytesTotal = live.total,
-            localUri = live.localUri ?: record.localUri,
-          )
+        if (record.systemId < 0L) {
+          record.copy(status = DownloadStatus.SAVED_LINK)
         } else {
-          record
+          val live = liveMap[record.systemId]
+          if (live != null) {
+            record.copy(
+              status = live.status,
+              bytesDownloaded = live.downloaded,
+              bytesTotal = live.total,
+              localUri = live.localUri ?: record.localUri,
+            )
+          } else {
+            record
+          }
         }
       }
       .sortedByDescending { it.createdAtMs }
   }
 
+  fun getPlayableLocalUri(record: DownloadRecord): Uri? {
+    if (record.systemId <= 0L) return null
+    return runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
+      ?: record.localUri?.let { Uri.parse(it) }
+  }
+
   fun openDownloadedFile(record: DownloadRecord): Boolean {
-    val uri =
-      runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
-        ?: record.localUri?.let { Uri.parse(it) }
-        ?: return false
+    if (record.status == DownloadStatus.SAVED_LINK) return false
+    val uri = getPlayableLocalUri(record) ?: return false
     val mime =
       when (record.category) {
         MediaCategory.AUDIO -> "audio/*"
@@ -151,7 +208,11 @@ class DownloadRepository(private val context: Context) {
 
   fun shareDownloadedFile(record: DownloadRecord): Boolean {
     val uri =
-      runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
+      if (record.systemId > 0L) {
+        runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
+      } else {
+        null
+      }
     val intent =
       if (uri != null && record.status == DownloadStatus.COMPLETED) {
         Intent(Intent.ACTION_SEND).apply {
@@ -180,9 +241,20 @@ class DownloadRepository(private val context: Context) {
   }
 
   fun deleteRecord(systemId: Long) {
-    runCatching { downloadManager.remove(systemId) }
+    if (systemId > 0L) {
+      runCatching { downloadManager.remove(systemId) }
+    }
     val remaining = loadSavedRecords().filterNot { it.systemId == systemId }
     persistRecords(remaining)
+  }
+
+  fun deleteAllRecords() {
+    val all = loadSavedRecords()
+    val systemIds = all.filter { it.systemId > 0L }.map { it.systemId }.toLongArray()
+    if (systemIds.isNotEmpty()) {
+      runCatching { downloadManager.remove(*systemIds) }
+    }
+    persistRecords(emptyList())
   }
 
   private fun extractLiveStatus(cursor: Cursor): LiveStatus {
@@ -207,7 +279,8 @@ class DownloadRepository(private val context: Context) {
   }
 
   private fun saveRecord(record: DownloadRecord) {
-    val next = (listOf(record) + loadSavedRecords().filterNot { it.systemId == record.systemId }).take(150)
+    val next =
+      (listOf(record) + loadSavedRecords().filterNot { it.systemId == record.systemId }).take(200)
     persistRecords(next)
   }
 
@@ -217,8 +290,14 @@ class DownloadRepository(private val context: Context) {
         val arr = JSONArray(raw)
         List(arr.length()) { index ->
           val obj = arr.getJSONObject(index)
+          val id = obj.getLong("systemId")
+          val statusName =
+            obj.optString(
+              "status",
+              if (id < 0L) DownloadStatus.SAVED_LINK.name else DownloadStatus.PENDING.name,
+            )
           DownloadRecord(
-            systemId = obj.getLong("systemId"),
+            systemId = id,
             title = obj.optString("title"),
             fileName = obj.optString("fileName"),
             sourceUrl = obj.optString("sourceUrl"),
@@ -229,6 +308,11 @@ class DownloadRepository(private val context: Context) {
               runCatching { MediaCategory.valueOf(obj.optString("category", "VIDEO")) }
                 .getOrDefault(MediaCategory.VIDEO),
             createdAtMs = obj.optLong("createdAtMs", 0L),
+            status =
+              runCatching { DownloadStatus.valueOf(statusName) }
+                .getOrDefault(if (id < 0L) DownloadStatus.SAVED_LINK else DownloadStatus.PENDING),
+            isReel = obj.optBoolean("isReel", false),
+            thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
           )
         }
       }
@@ -249,6 +333,9 @@ class DownloadRepository(private val context: Context) {
           put("format", rec.format)
           put("category", rec.category.name)
           put("createdAtMs", rec.createdAtMs)
+          put("status", rec.status.name)
+          put("isReel", rec.isReel)
+          put("thumbnailUrl", rec.thumbnailUrl ?: "")
         }
       )
     }

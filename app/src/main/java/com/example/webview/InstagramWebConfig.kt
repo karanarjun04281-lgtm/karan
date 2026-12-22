@@ -305,6 +305,7 @@ object InstagramWebConfig {
         }
 
         function awardOneReelStar(key) {
+          if (window.__gvBatchScrolling) return false;
           var now = Date.now();
           if (!pendingScrollForAward || now - lastAwardAt < 1000) return false;
           lastAwardAt = now;
@@ -316,6 +317,7 @@ object InstagramWebConfig {
         }
 
         function markReelUserScrolled() {
+          if (window.__gvBatchScrolling) return;
           if (!isReelsPath()) {
             pendingScrollForAward = false;
             return;
