@@ -490,7 +490,10 @@ object SocialPlatformConfig {
               return false;
             }
             if (PLATFORM_ID === 'sc') {
-              return loc.path.indexOf('/spotlight') === 0 || loc.path.indexOf('/spotlight/') !== -1;
+              return loc.path.indexOf('/spotlight') === 0 ||
+                loc.path.indexOf('/spotlight/') !== -1 ||
+                loc.path.indexOf('/s/') === 0 ||
+                loc.path.indexOf('/t/') === 0;
             }
             return loc.path.indexOf('/reels') !== -1 || loc.path.indexOf('/reel/') !== -1;
           }
@@ -513,7 +516,8 @@ object SocialPlatformConfig {
           function scheduleChecks() {
             setTimeout(evaluateCenteredShort, 120);
             setTimeout(evaluateCenteredShort, 420);
-            setTimeout(evaluateCenteredShort, 900);
+            setTimeout(evaluateCenteredShort, 850);
+            setTimeout(evaluateCenteredShort, 1400);
           }
 
           function markUserScrolled() {
@@ -668,7 +672,7 @@ object SocialPlatformConfig {
               var qv = getQueryParam(loc.search, 'v') || getQueryParam(loc.search, 'reel_id') || getQueryParam(loc.search, 'fbid');
               if (qv) return 'fb_reel_' + qv;
             } else if (PLATFORM_ID === 'sc') {
-              var scMatch = (window.location.pathname || '').match(/\/spotlight\/([^\/?#]+)/i);
+              var scMatch = (window.location.pathname || '').match(/\/(?:spotlight|s|t)\/([^\/?#]+)/i);
               if (scMatch && scMatch[1]) return 'sc_reel_' + scMatch[1];
             }
             return null;
@@ -681,7 +685,7 @@ object SocialPlatformConfig {
 
             if (!video) return null;
 
-            // 2. Look for a nearby reel permalink inside the active reel container (great for Facebook!)
+            // 2. Look for a nearby reel permalink inside the active reel container (great for Facebook & Snapchat!)
             var vh = window.innerHeight || 800;
             var holder = video.parentElement;
             while (holder && holder !== document.body && holder !== document.documentElement) {
@@ -690,23 +694,27 @@ object SocialPlatformConfig {
               holder = holder.parentElement;
             }
 
-            if (PLATFORM_ID === 'fb' && holder && holder.querySelectorAll) {
-              var reelLinks = holder.querySelectorAll('a[href*="/reel/"], a[href*="/share/r/"]');
+            if (holder && holder.querySelectorAll) {
+              var sel = PLATFORM_ID === 'fb'
+                ? 'a[href*="/reel/"], a[href*="/share/r/"], a[href*="/share/v/"]'
+                : 'a[href*="/spotlight/"], a[href*="/shorts/"], a[href*="/reel/"]';
+              var reelLinks = holder.querySelectorAll(sel);
               for (var r = 0; r < reelLinks.length; r++) {
                 var href = reelLinks[r].getAttribute('href') || '';
-                var m = href.match(/\/reels?\/([^\/?#]+)/i) || href.match(/\/share\/r\/([^\/?#]+)/i);
-                if (m && m[1]) return 'fb_reel_' + m[1];
+                var m = href.match(/\/(?:reels?|shorts|spotlight)\/([^\/?#]+)/i) || href.match(/\/share\/[rv]\/([^\/?#]+)/i);
+                if (m && m[1]) return PLATFORM_ID + '_reel_' + m[1];
               }
             }
 
-            // 3. Hash caption/author + media src/poster
-            var textHint = holder ? (holder.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 100) : '';
-            var src = video.poster || video.currentSrc || video.src || '';
-            var rawKey = (textHint.length > 3 ? textHint : '') + '|' + src;
-            if (rawKey.length > 2) {
+            // 3. Prefer stable media poster/source URL (strip query string) to avoid lazy caption double-counts
+            var mediaRaw = video.poster || video.currentSrc || video.src || '';
+            if (mediaRaw && mediaRaw.indexOf('blob:') !== 0) {
+              mediaRaw = mediaRaw.split('?')[0];
+            }
+            if (mediaRaw.length > 5) {
               var hash = 0;
-              for (var i = 0; i < rawKey.length; i++) {
-                hash = ((hash << 5) - hash) + rawKey.charCodeAt(i);
+              for (var i = 0; i < mediaRaw.length; i++) {
+                hash = ((hash << 5) - hash) + mediaRaw.charCodeAt(i);
                 hash |= 0;
               }
               return PLATFORM_ID + '_item_' + Math.abs(hash);
@@ -783,7 +791,7 @@ object SocialPlatformConfig {
             } catch (e) {}
           }
 
-          setInterval(evaluateCenteredShort, 450);
+          setInterval(evaluateCenteredShort, 350);
         }
       })();
     """.trimIndent()

@@ -41,6 +41,8 @@ class StarWinRewardClient(context: Context) {
     return generated
   }
 
+  private val counterLock = Any()
+
   private fun saveStats(stars: Int, reelsScrolled: Int) {
     prefs
       .edit()
@@ -49,15 +51,22 @@ class StarWinRewardClient(context: Context) {
       .apply()
   }
 
+  private fun incrementLocalAtomically(earned: Int): Pair<Int, Int> {
+    synchronized(counterLock) {
+      val nextStars = getSavedStars() + earned
+      val nextReels = getSavedReelsScrolled() + 1
+      saveStats(nextStars, nextReels)
+      return nextStars to nextReels
+    }
+  }
+
   suspend fun recordReelWatch(watchSeconds: Int, reelId: String): RewardTickOutcome =
     withContext(Dispatchers.IO) {
       val earned = (watchSeconds / 5).coerceAtLeast(1)
       val apiKey = StarWinConfig.getConfiguredApiKey()
-      val nextLocalTotal = getSavedStars() + earned
-      val nextReelsCount = getSavedReelsScrolled() + 1
+      val (nextLocalTotal, nextReelsCount) = incrementLocalAtomically(earned)
 
       if (apiKey.isEmpty()) {
-        saveStats(nextLocalTotal, nextReelsCount)
         return@withContext RewardTickOutcome(
           totalStars = nextLocalTotal,
           totalReelsScrolled = nextReelsCount,
@@ -87,17 +96,22 @@ class StarWinRewardClient(context: Context) {
             val rawBody = response.body?.string().orEmpty()
             if (response.isSuccessful) {
               val serverStars = extractStarsFromJson(rawBody)
-              val resolved = serverStars ?: nextLocalTotal
-              saveStats(resolved, nextReelsCount)
+              val resolved =
+                synchronized(counterLock) {
+                  val currentLocal = getSavedStars()
+                  val merged =
+                    if (serverStars != null) maxOf(serverStars, currentLocal) else currentLocal
+                  saveStats(merged, getSavedReelsScrolled())
+                  merged
+                }
               RewardTickOutcome(
                 totalStars = resolved,
                 totalReelsScrolled = nextReelsCount,
                 syncedToServer = true,
               )
             } else {
-              saveStats(nextLocalTotal, nextReelsCount)
               RewardTickOutcome(
-                totalStars = nextLocalTotal,
+                totalStars = getSavedStars(),
                 totalReelsScrolled = nextReelsCount,
                 syncedToServer = false,
               )
@@ -105,9 +119,8 @@ class StarWinRewardClient(context: Context) {
           }
         }
         .getOrElse {
-          saveStats(nextLocalTotal, nextReelsCount)
           RewardTickOutcome(
-            totalStars = nextLocalTotal,
+            totalStars = getSavedStars(),
             totalReelsScrolled = nextReelsCount,
             syncedToServer = false,
           )

@@ -34,6 +34,9 @@ data class GramViewUiState(
   val batchTargetCount: Int = 0,
   val batchCapturedCount: Int = 0,
   val batchPlatform: SocialPlatform? = null,
+  val batchStatusMessage: String = "",
+  val batchLoginWallPlatform: SocialPlatform? = null,
+  val batchCompletedHold: Boolean = false,
   val activeReelsPlayerList: List<DownloadRecord> = emptyList(),
   val activeReelsPlayerIndex: Int? = null,
   val pendingQualityMedia: ResolvedMediaShare? = null,
@@ -48,4 +51,7 @@ data class GramViewUiState(
   val pendingBarTicks: List<ReelWatchTickEvent> = emptyList(),
   val pendingPortalTicks: List<ReelWatchTickEvent> = emptyList(),
   val barReloadTrigger: Int = 0,
-)
+) {
+  val isBatchOverlayVisible: Boolean
+    get() = batchTargetCount > 0 || batchLoginWallPlatform != null || batchCompletedHold
+}

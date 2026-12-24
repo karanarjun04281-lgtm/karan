@@ -77,6 +77,7 @@ fun ShareApkSheet(
 ) {
   BackHandler(onBack = onDismiss)
   var shareAsApk by remember { mutableStateOf(true) }
+  var showAppTargets by remember { mutableStateOf(false) }
 
   Box(
     modifier =
@@ -120,7 +121,12 @@ fun ShareApkSheet(
               style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             )
             Text(
-              text = "Send full APK file or link anywhere",
+              text =
+                if (showAppTargets) {
+                  "Choose an app to share now"
+                } else {
+                  "Send full APK file or copy invite link"
+                },
               color = Color(0xFF9AA1B5),
               style = MaterialTheme.typography.labelSmall,
             )
@@ -164,45 +170,8 @@ fun ShareApkSheet(
           )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Text(
-          text = "Share",
-          color = Color.White,
-          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // YouTube-style horizontal circular app icons row
-        Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(14.dp),
-          verticalAlignment = Alignment.Top,
-        ) {
-          ShareTarget.entries.forEach { target ->
-            ShareAppCircleButton(
-              target = target,
-              onClick = { onSelectTarget(target, shareAsApk) },
-            )
-          }
-        }
-
+        // Copyable link box
         Spacer(modifier = Modifier.height(12.dp))
-
-        Text(
-          text =
-            if (shareAsApk) {
-              "WhatsApp, Telegram, Email & More attach ArenaInstagram.apk directly."
-            } else {
-              "Shares your app invite link to any platform above."
-            },
-          color = Color(0xFF9AA1B5),
-          style = MaterialTheme.typography.labelSmall,
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Copyable link box (exact style from user's reference video)
         Row(
           modifier =
             Modifier.fillMaxWidth()
@@ -250,23 +219,72 @@ fun ShareApkSheet(
           }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        // App targets row is hidden until the user taps "Send Full APK File" (or "Share App Link")
+        androidx.compose.animation.AnimatedVisibility(visible = showAppTargets) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+              text = "Share",
+              color = Color.White,
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
 
-        // Prominent quick button to open system chooser with the full APK file
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
+              verticalAlignment = Alignment.Top,
+            ) {
+              ShareTarget.entries.forEach { target ->
+                ShareAppCircleButton(
+                  target = target,
+                  onClick = { onSelectTarget(target, shareAsApk) },
+                )
+              }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+              text =
+                if (shareAsApk) {
+                  "WhatsApp, Telegram, Email & More attach ArenaInstagram.apk directly."
+                } else {
+                  "Shares your app invite link to any platform above."
+                },
+              color = Color(0xFF9AA1B5),
+              style = MaterialTheme.typography.labelSmall,
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Step 1: Reveals the Share app row; Step 2: Opens Android system chooser directly
         Button(
-          onClick = onSendFullApk,
+          onClick = {
+            if (!showAppTargets) {
+              showAppTargets = true
+            } else {
+              onSendFullApk()
+            }
+          },
           colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier.fillMaxWidth().height(46.dp).testTag("send_full_apk_button"),
         ) {
           Icon(
-            imageVector = Icons.Rounded.Android,
+            imageVector = if (shareAsApk) Icons.Rounded.Android else Icons.Rounded.Link,
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
           Spacer(modifier = Modifier.width(8.dp))
           Text(
-            text = "Send Full APK File (All Apps)",
+            text =
+              when {
+                !showAppTargets && shareAsApk -> "Send Full APK File"
+                !showAppTargets -> "Share App Link"
+                else -> "Send to All Apps"
+              },
             fontWeight = FontWeight.Bold,
             fontSize = 13.5.sp,
           )

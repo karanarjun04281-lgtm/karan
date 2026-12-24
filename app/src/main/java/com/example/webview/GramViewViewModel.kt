@@ -64,12 +64,21 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
 
   fun onStartOrCancelBatchDownload() {
     val state = _uiState.value
-    if (state.batchTargetCount > 0) {
+    if (state.batchTargetCount > 0 || state.batchLoginWallPlatform != null || state.batchCompletedHold) {
       lastBatchEndedAtMs = System.currentTimeMillis()
       _uiState.update {
-        it.copy(batchTargetCount = 0, batchCapturedCount = 0, batchPlatform = null)
+        it.copy(
+          batchTargetCount = 0,
+          batchCapturedCount = 0,
+          batchPlatform = null,
+          batchStatusMessage = "",
+          batchLoginWallPlatform = null,
+          batchCompletedHold = false,
+        )
       }
-      Toast.makeText(appContext, "Auto save stopped", Toast.LENGTH_SHORT).show()
+      if (state.batchTargetCount > 0) {
+        Toast.makeText(appContext, "Download cancelled", Toast.LENGTH_SHORT).show()
+      }
       return
     }
     val parsed = state.batchQuantityText.toIntOrNull() ?: 5
@@ -81,14 +90,17 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
         batchTargetCount = target,
         batchCapturedCount = 0,
         batchPlatform = platform,
+        batchStatusMessage = "Opening ${platform.label} Reels feed…",
+        batchLoginWallPlatform = null,
+        batchCompletedHold = false,
       )
     }
-    Toast.makeText(
-      appContext,
-      "Auto-saving $target ${platform.label} reels…",
-      Toast.LENGTH_SHORT,
-    )
-      .show()
+  }
+
+  fun onBatchStatusUpdate(message: String) {
+    _uiState.update { state ->
+      if (state.batchTargetCount > 0) state.copy(batchStatusMessage = message) else state
+    }
   }
 
   fun onBatchReelsCaptured(
@@ -100,7 +112,8 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     val state = _uiState.value
     if (state.batchTargetCount <= 0 || state.batchPlatform != platform) return 0
 
-    var remaining = (state.batchTargetCount - state.batchCapturedCount).coerceAtLeast(0)
+    val targetTotal = state.batchTargetCount
+    var remaining = (targetTotal - state.batchCapturedCount).coerceAtLeast(0)
     var newlyCaptured = 0
 
     for (item in items) {
@@ -112,6 +125,7 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
       val keyToCheck = directVideo ?: item.pageUrl
       if (keyToCheck.isBlank() || downloadRepo.hasSourceUrl(keyToCheck)) continue
 
+      var capturedThis = false
       if (directVideo != null) {
         val enqueuedId =
           downloadRepo.enqueueRealDownload(
@@ -127,47 +141,108 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
             showToast = false,
           )
         if (enqueuedId != null) {
-          newlyCaptured++
-          remaining--
+          capturedThis = true
         }
-      } else {
+      }
+      if (!capturedThis && item.pageUrl.isNotBlank() && !downloadRepo.hasSourceUrl(item.pageUrl)) {
         val saved = downloadRepo.saveReelBookmark(item)
         if (saved != null) {
-          newlyCaptured++
-          remaining--
+          capturedThis = true
         }
+      }
+      if (capturedThis) {
+        newlyCaptured++
+        remaining--
       }
     }
 
-    val updatedCaptured = state.batchCapturedCount + newlyCaptured
-    val finished = updatedCaptured >= state.batchTargetCount || isFinalAttempt
+    val updatedCaptured = (state.batchCapturedCount + newlyCaptured).coerceAtMost(targetTotal)
+    val reachedGoal = updatedCaptured >= targetTotal
+    val finished = reachedGoal || isFinalAttempt
 
     if (newlyCaptured > 0) {
       refreshDownloads()
     }
 
-    _uiState.update { cur ->
-      cur.copy(
-        batchCapturedCount = if (finished) 0 else updatedCaptured,
-        batchTargetCount = if (finished) 0 else cur.batchTargetCount,
-        batchPlatform = if (finished) null else cur.batchPlatform,
-      )
+    if (isFinalAttempt && isLoginWall && updatedCaptured == 0) {
+      lastBatchEndedAtMs = System.currentTimeMillis()
+      _uiState.update { cur ->
+        cur.copy(
+          batchTargetCount = 0,
+          batchCapturedCount = 0,
+          batchPlatform = null,
+          batchStatusMessage = "",
+          batchLoginWallPlatform = platform,
+          batchCompletedHold = false,
+        )
+      }
+      return 0
+    }
+
+    if (reachedGoal) {
+      lastBatchEndedAtMs = System.currentTimeMillis()
+      _uiState.update { cur ->
+        cur.copy(
+          batchCapturedCount = targetTotal,
+          batchTargetCount = targetTotal,
+          batchPlatform = platform,
+          batchStatusMessage = "Saved $targetTotal / $targetTotal ${platform.label} reels!",
+          batchCompletedHold = true,
+        )
+      }
+      viewModelScope.launch {
+        delay(1150L)
+        _uiState.update { cur ->
+          cur.copy(
+            batchCapturedCount = 0,
+            batchTargetCount = 0,
+            batchPlatform = null,
+            batchStatusMessage = "",
+            batchCompletedHold = false,
+            showDownloadsScreen = true,
+          )
+        }
+      }
+      return newlyCaptured
     }
 
     if (finished) {
       lastBatchEndedAtMs = System.currentTimeMillis()
+      _uiState.update { cur ->
+        cur.copy(
+          batchCapturedCount = 0,
+          batchTargetCount = 0,
+          batchPlatform = null,
+          batchStatusMessage = "",
+          batchCompletedHold = false,
+        )
+      }
       val msg =
         when {
-          updatedCaptured >= state.batchTargetCount ->
-            "Saved ${state.batchTargetCount} ${platform.label} reels to All!"
           updatedCaptured > 0 ->
-            "Saved $updatedCaptured/${state.batchTargetCount} ${platform.label} reels to All!"
+            "Saved $updatedCaptured / $targetTotal ${platform.label} reels to Downloads → All"
           isLoginWall ->
-            "Please log in to ${platform.label} first, or try YouTube/Snapchat"
+            "Please log in to ${platform.label} first"
           else ->
-            "No new ${platform.label} reels found on this page"
+            "No new ${platform.label} reels found. Scroll to Reels feed and retry."
         }
-      Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+      Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+      if (updatedCaptured > 0) {
+        _uiState.update { it.copy(showDownloadsScreen = true) }
+      }
+      return newlyCaptured
+    }
+
+    _uiState.update { cur ->
+      cur.copy(
+        batchCapturedCount = updatedCaptured,
+        batchStatusMessage =
+          if (newlyCaptured > 0) {
+            "Saved $updatedCaptured of $targetTotal ${platform.label} reels…"
+          } else {
+            "Loading more ${platform.label} reels ($updatedCaptured / $targetTotal)…"
+          },
+      )
     }
     return newlyCaptured
   }
@@ -584,15 +659,31 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
       viewModelScope.launch { _reelTickEvents.emit(event) }
     }
 
+    // Optimistic atomic UI bump so every single 1-by-1 scroll instantly updates the Star counter
+    val earned = (seconds / 5).coerceAtLeast(1)
+    _uiState.update { state ->
+      val nextBarTicks =
+        if (state.isEmbeddedBarLive) {
+          state.pendingBarTicks
+        } else {
+          (state.pendingBarTicks + event).takeLast(100)
+        }
+      state.copy(
+        starsCount = state.starsCount + earned,
+        pendingBarTicks = nextBarTicks,
+        showEarnedPulse = true,
+      )
+    }
+    pulseJob?.cancel()
+    pulseJob =
+      viewModelScope.launch {
+        delay(1100L)
+        _uiState.update { it.copy(showEarnedPulse = false) }
+      }
+
     viewModelScope.launch {
       val outcome = rewardClient.recordReelWatch(seconds, reelId)
       _uiState.update { state ->
-        val nextBarTicks =
-          if (state.isEmbeddedBarLive) {
-            state.pendingBarTicks
-          } else {
-            (state.pendingBarTicks + event).takeLast(100)
-          }
         val nextPortalTicks =
           if (outcome.syncedToServer) {
             state.pendingPortalTicks
@@ -600,18 +691,10 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
             (state.pendingPortalTicks + event).takeLast(100)
           }
         state.copy(
-          starsCount = outcome.totalStars,
-          pendingBarTicks = nextBarTicks,
+          starsCount = maxOf(state.starsCount, outcome.totalStars),
           pendingPortalTicks = nextPortalTicks,
-          showEarnedPulse = true,
         )
       }
-      pulseJob?.cancel()
-      pulseJob =
-        viewModelScope.launch {
-          delay(1400L)
-          _uiState.update { it.copy(showEarnedPulse = false) }
-        }
     }
   }
 }

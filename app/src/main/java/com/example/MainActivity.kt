@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -33,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.downloads.CapturedReelItem
@@ -46,6 +50,7 @@ import com.example.stars.ArenaPortalOverlay
 import com.example.stars.ReelBarWebView
 import com.example.stars.StarWinConfig
 import com.example.ui.theme.GramViewTheme
+import com.example.webview.BatchDownloadOverlay
 import com.example.webview.ConnectionErrorOverlay
 import com.example.webview.GramViewViewModel
 import com.example.webview.InitialSplashOverlay
@@ -145,12 +150,28 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
         var lowerPath = ((window.location && window.location.pathname) || '').toLowerCase();
         var pageTitle = (document.title || '').replace(/\s+/g, ' ').trim();
         var hasPassword = !!document.querySelector('input[type="password"]');
+        var bodyTxt = ((document.body && document.body.innerText) || '').toLowerCase();
+        var looksLikeLoginSplash = (bodyTxt.indexOf('log in or sign up') !== -1 ||
+            bodyTxt.indexOf('sign in to continue') !== -1 ||
+            bodyTxt.indexOf('log in to instagram') !== -1) &&
+          document.querySelectorAll('video').length === 0;
         var isLoginWall = hasPassword ||
           lowerPath.indexOf('/accounts/login') !== -1 ||
           lowerPath.indexOf('/login') === 0 ||
-          lowerPath.indexOf('/checkpoint') !== -1;
+          lowerPath.indexOf('/checkpoint') !== -1 ||
+          looksLikeLoginSplash;
 
-        var REEL_LINK_SEL = 'a[href*="/reel/"], a[href*="/reels/"], a[href*="/shorts/"], a[href*="/spotlight/"], a[href*="/share/r/"]';
+        var REEL_LINK_SEL = 'a[href*="/reel/"], a[href*="/reels/"], a[href*="/shorts/"], a[href*="/spotlight/"], a[href*="/share/r/"], a[href*="/share/v/"], a[href*="/s/"], a[href*="/t/"]';
+
+        function collectDeep(root, selector, outArr) {
+          if (!root || !root.querySelectorAll) return;
+          var list = root.querySelectorAll(selector);
+          for (var k = 0; k < list.length; k++) outArr.push(list[k]);
+          var all = root.querySelectorAll('*');
+          for (var m = 0; m < all.length; m++) {
+            if (all[m].shadowRoot) collectDeep(all[m].shadowRoot, selector, outArr);
+          }
+        }
 
         function isReelPermalink(href) {
           if (!href || href.indexOf('http') !== 0) return false;
@@ -159,10 +180,12 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
           if (h.indexOf('/shorts/') !== -1) return true;
           if (h.indexOf('/spotlight/') !== -1) return true;
           if (h.indexOf('/share/r/') !== -1) return true;
+          if (h.indexOf('/share/v/') !== -1) return true;
           if (h.indexOf('/reels/') !== -1) {
             var tail = h.split('/reels/')[1] || '';
             return tail.replace(/[?#].*$/, '').replace(/\//g, '').length >= 3;
           }
+          if (h.indexOf('snapchat.com/s/') !== -1 || h.indexOf('snapchat.com/t/') !== -1) return true;
           return false;
         }
 
@@ -182,16 +205,27 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
           });
         }
 
-        // 1. Collect all <video> elements in DOM (visible AND preloaded offscreen!)
-        var videos = document.querySelectorAll('video');
+        // 1. Collect all <video> elements in DOM AND Shadow DOM (crucial for Snapchat Spotlight & Shorts!)
+        var videos = [];
+        collectDeep(document, 'video', videos);
+        var vh = window.innerHeight || 720;
+        var activeVideo = null;
+        var bestOverlap = 0;
+
         for (var i = 0; i < videos.length; i++) {
           var v = videos[i];
-          var src = v.currentSrc || v.src || '';
+          var rect = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
+          if (rect) {
+            var ov = Math.min(rect.bottom, vh) - Math.max(rect.top, 0);
+            if (ov > bestOverlap) { bestOverlap = ov; activeVideo = v; }
+          }
+          var srcEl = v.querySelector && v.querySelector('source[src^="http"]');
+          var src = v.currentSrc || v.src || (srcEl ? srcEl.src : '');
           var poster = v.poster || '';
           var holder = v.parentElement;
           var link = isReelPermalink(pageUrl) ? pageUrl : '';
           var caption = '';
-          for (var d = 0; d < 7 && holder && holder !== document.body; d++) {
+          for (var d = 0; d < 8 && holder && holder !== document.body; d++) {
             if (!link && holder.querySelector) {
               var a = holder.querySelector(REEL_LINK_SEL);
               if (a && a.href && isReelPermalink(a.href)) { link = a.href; }
@@ -212,8 +246,9 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
           }
         }
 
-        // 2. Collect ALL reel / shorts / spotlight anchor cards anywhere on page (zero scroll needed!)
-        var anchors = document.querySelectorAll(REEL_LINK_SEL);
+        // 2. Collect ALL reel / shorts / spotlight anchor cards anywhere on page AND Shadow DOM
+        var anchors = [];
+        collectDeep(document, REEL_LINK_SEL, anchors);
         for (var j = 0; j < anchors.length; j++) {
           var anchor = anchors[j];
           var href = anchor.href || '';
@@ -236,26 +271,50 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
 
         var isOnReelsRoute = lowerPath.indexOf('/reel') !== -1 ||
           lowerPath.indexOf('/shorts') !== -1 ||
-          lowerPath.indexOf('/spotlight') !== -1;
+          lowerPath.indexOf('/spotlight') !== -1 ||
+          lowerPath.indexOf('/share/r') !== -1 ||
+          lowerPath.indexOf('/s/') === 0;
 
         if ($advanceFlag && !isLoginWall) {
-          // Mark synthetic scrolling so the star tracker never awards cheat stars
           window.__gvBatchScrolling = true;
-          setTimeout(function() { window.__gvBatchScrolling = false; }, 900);
-          var vh = window.innerHeight || 720;
-          try { window.scrollBy({ top: vh * 1.6, behavior: 'auto' }); } catch (e) { window.scrollBy(0, vh * 1.6); }
+          setTimeout(function() { window.__gvBatchScrolling = false; }, 1200);
 
-          var scrollers = document.querySelectorAll('main, [role="feed"], ytm-reel-video-renderer, div');
-          var moved = 0;
-          for (var s = 0; s < scrollers.length && moved < 2; s++) {
-            var el = scrollers[s];
-            if (el.scrollHeight > el.clientHeight + 250 && el.clientHeight >= vh * 0.45) {
-              el.scrollTop = el.scrollTop + Math.max(vh * 1.3, 600);
-              moved++;
+          // A. Scroll the true scrollable ancestor of the active video first
+          var scrolledAncestor = false;
+          if (activeVideo) {
+            var p = activeVideo.parentElement;
+            while (p && p !== document.documentElement) {
+              var st = window.getComputedStyle ? window.getComputedStyle(p) : null;
+              var canScroll = p.scrollHeight > p.clientHeight + 80 &&
+                (!st || st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay');
+              if (canScroll) {
+                p.scrollTop = p.scrollTop + Math.max(p.clientHeight * 0.95, 500);
+                scrolledAncestor = true;
+                break;
+              }
+              p = p.parentElement;
             }
           }
 
-          var nextBtn = document.querySelector('button[aria-label*="Next" i], [role="button"][aria-label*="Next" i], button[aria-label*="next video" i]');
+          // B. Also advance window & click Next button + dispatch ArrowDown key
+          try { window.scrollBy({ top: vh * 1.15, behavior: 'auto' }); } catch (e) { window.scrollBy(0, vh * 1.15); }
+          if (!scrolledAncestor) {
+            var nextYt = document.querySelectorAll('ytm-reel-video-renderer');
+            for (var ny = 0; ny < nextYt.length; ny++) {
+              var nr = nextYt[ny].getBoundingClientRect();
+              if (nr.top > vh * 0.4) {
+                try { nextYt[ny].scrollIntoView({ behavior: 'auto', block: 'center' }); } catch (e) {}
+                break;
+              }
+            }
+          }
+          try {
+            var downEvt = new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40, bubbles: true });
+            document.dispatchEvent(downEvt);
+            window.dispatchEvent(downEvt);
+          } catch (e) {}
+
+          var nextBtn = document.querySelector('button[aria-label*="Next" i], [role="button"][aria-label*="Next" i], button[aria-label*="next video" i], button[aria-label*="next reel" i], button[aria-label*="next short" i]');
           if (nextBtn && typeof nextBtn.click === 'function') {
             nextBtn.click();
           }
@@ -272,6 +331,37 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
       }
     })();
   """.trimIndent()
+}
+
+private suspend fun dispatchNativeVerticalSwipe(webView: WebView) {
+  val width = webView.width.toFloat()
+  val height = webView.height.toFloat()
+  if (width < 50f || height < 100f) return
+  val x = width * 0.5f
+  val startY = height * 0.80f
+  val endY = height * 0.16f
+  val steps = 8
+  val downTime = SystemClock.uptimeMillis()
+
+  val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, startY, 0)
+  webView.dispatchTouchEvent(down)
+  down.recycle()
+
+  for (i in 1..steps) {
+    delay(20L)
+    val frac = i.toFloat() / steps.toFloat()
+    val y = startY + (endY - startY) * frac
+    val moveTime = SystemClock.uptimeMillis()
+    val move = MotionEvent.obtain(downTime, moveTime, MotionEvent.ACTION_MOVE, x, y, 0)
+    webView.dispatchTouchEvent(move)
+    move.recycle()
+  }
+
+  delay(20L)
+  val upTime = SystemClock.uptimeMillis()
+  val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, endY, 0)
+  webView.dispatchTouchEvent(up)
+  up.recycle()
 }
 
 private data class BatchSweepResult(
@@ -330,6 +420,8 @@ fun GramViewApp(
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
   val coroutineScope = rememberCoroutineScope()
   var activeWebViewRef by remember { mutableStateOf<WebView?>(null) }
   var reelBarWebViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -356,21 +448,25 @@ fun GramViewApp(
     }
   }
 
-  // Automatic zero-scroll batch reel collector (sweeps DOM + auto-advances without awarding fake stars)
-  LaunchedEffect(uiState.batchTargetCount, uiState.batchPlatform) {
+  // Automatic batch reel collector (sweeps DOM + auto-advances until exact requested quantity is saved)
+  LaunchedEffect(uiState.batchTargetCount, uiState.batchPlatform, uiState.batchCompletedHold) {
+    val curSnap = viewModel.uiState.value
+    if (curSnap.batchCompletedHold) return@LaunchedEffect
     val targetCount = uiState.batchTargetCount
     val targetPlatform = uiState.batchPlatform ?: return@LaunchedEffect
     if (targetCount <= 0) return@LaunchedEffect
 
     var navigatedToReels = false
     var emptyRounds = 0
-    val maxRounds = 14
+    val maxRounds = (targetCount * 6).coerceIn(24, 120)
 
     activeWebViewRef?.evaluateJavascript("window.__gvBatchScrolling = true;", null)
     try {
       for (round in 0 until maxRounds) {
         val cur = viewModel.uiState.value
-        if (cur.batchTargetCount <= 0 || cur.batchPlatform != targetPlatform) return@LaunchedEffect
+        if (cur.batchTargetCount <= 0 || cur.batchCompletedHold || cur.batchPlatform != targetPlatform) {
+          return@LaunchedEffect
+        }
         val wv = activeWebViewRef
         if (wv == null) {
           delay(500L)
@@ -392,11 +488,19 @@ fun GramViewApp(
           return@LaunchedEffect
         }
 
-        // If no reels are on the current screen yet and we're not on the Reels/Shorts tab, navigate there once
+        // If no reels are visible yet and we aren't on the Reels/Shorts/Spotlight feed, navigate there & wait patiently
         if (sweep.items.isEmpty() && !sweep.isOnReelsRoute && !navigatedToReels) {
           navigatedToReels = true
+          viewModel.onBatchStatusUpdate("Opening ${targetPlatform.label} Reels feed…")
           wv.loadUrl(reelsFeedUrlFor(targetPlatform))
-          delay(2200L)
+          var waited = 0
+          while (waited < 10) {
+            delay(1000L)
+            waited++
+            val latest = viewModel.uiState.value
+            if (latest.batchTargetCount <= 0 || latest.batchPlatform != targetPlatform) return@LaunchedEffect
+            if ((latest.platformProgress[targetPlatform] ?: 0) >= 85) break
+          }
           continue
         }
 
@@ -408,15 +512,23 @@ fun GramViewApp(
             isLoginWall = sweep.isLoginWall,
           )
 
-        if (viewModel.uiState.value.batchTargetCount <= 0) return@LaunchedEffect
+        val after = viewModel.uiState.value
+        if (after.batchTargetCount <= 0 || after.batchCompletedHold) return@LaunchedEffect
 
-        if (added == 0) {
+        val pageReady = (after.platformProgress[targetPlatform] ?: 100) >= 80
+        if (added == 0 && pageReady) {
           emptyRounds++
-        } else {
+          // Force a real Android finger-swipe gesture so CSS scroll-snap players ALWAYS advance
+          viewModel.onBatchStatusUpdate(
+            "Swiping next ${targetPlatform.label} reel (${after.batchCapturedCount} / $targetCount)…"
+          )
+          wv.evaluateJavascript("window.__gvBatchScrolling = true;", null)
+          dispatchNativeVerticalSwipe(wv)
+        } else if (added > 0) {
           emptyRounds = 0
         }
 
-        if (emptyRounds >= 4) {
+        if (emptyRounds >= 10) {
           viewModel.onBatchReelsCaptured(
             platform = targetPlatform,
             items = emptyList(),
@@ -426,7 +538,7 @@ fun GramViewApp(
           return@LaunchedEffect
         }
 
-        delay(1100L)
+        delay(1250L)
       }
     } finally {
       val wv = activeWebViewRef
@@ -454,6 +566,7 @@ fun GramViewApp(
   BackHandler(
     enabled =
       !showShareSheet &&
+        !uiState.isBatchOverlayVisible &&
         !uiState.showArenaPortal &&
         !uiState.showDownloadsScreen &&
         uiState.activeReelsPlayerIndex == null &&
@@ -513,7 +626,11 @@ fun GramViewApp(
           batchTargetCount = uiState.batchTargetCount,
           batchCapturedCount = uiState.batchCapturedCount,
           onBatchQuantityChanged = viewModel::onBatchQuantityChanged,
-          onStartOrCancelBatchDownload = viewModel::onStartOrCancelBatchDownload,
+          onStartOrCancelBatchDownload = {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            viewModel.onStartOrCancelBatchDownload()
+          },
           onSelectPlatform = viewModel::onSelectPlatform,
           onOpenDownloads = viewModel::onOpenDownloads,
           modifier = Modifier.fillMaxWidth(),
@@ -655,6 +772,18 @@ fun GramViewApp(
         modifier = Modifier.fillMaxSize(),
       )
     }
+
+    BatchDownloadOverlay(
+      visible = uiState.isBatchOverlayVisible,
+      platformLabel = (uiState.batchLoginWallPlatform ?: uiState.batchPlatform ?: uiState.activePlatform).label,
+      capturedCount = uiState.batchCapturedCount,
+      targetCount = uiState.batchTargetCount.coerceAtLeast(1),
+      statusMessage = uiState.batchStatusMessage,
+      isLoginWall = uiState.batchLoginWallPlatform != null,
+      isCompleted = uiState.batchCompletedHold,
+      onCancelOrDismiss = viewModel::onStartOrCancelBatchDownload,
+      modifier = Modifier.fillMaxSize(),
+    )
 
     InitialSplashOverlay(
       visible = uiState.isInitialLoading,

@@ -320,9 +320,10 @@ object InstagramWebConfig {
 
         function scheduleReelCheck() {
           if (settleTimer) clearTimeout(settleTimer);
-          settleTimer = setTimeout(evaluateCenteredReel, 140);
-          setTimeout(evaluateCenteredReel, 480);
-          setTimeout(evaluateCenteredReel, 950);
+          settleTimer = setTimeout(evaluateCenteredReel, 120);
+          setTimeout(evaluateCenteredReel, 420);
+          setTimeout(evaluateCenteredReel, 850);
+          setTimeout(evaluateCenteredReel, 1400);
         }
 
         function markReelUserScrolled() {
@@ -452,8 +453,24 @@ object InstagramWebConfig {
             holder = holder.parentElement;
           }
 
+          // Prefer any reel permalink inside the active reel container (stable even if URL stays /reels/)
+          if (holder && holder.querySelectorAll) {
+            var reelLinks = holder.querySelectorAll('a[href*="/reel/"], a[href*="/reels/"]');
+            for (var r = 0; r < reelLinks.length; r++) {
+              var rh = reelLinks[r].getAttribute('href') || '';
+              var rm = rh.match(/\/reels?\/([^\/?#]+)/i);
+              if (rm && rm[1] && rm[1].toLowerCase() !== 'videos') {
+                return 'reel_' + rm[1];
+              }
+            }
+          }
+
+          // Next prefer stable media poster/source URL (before query string) so lazy captions never double-count
+          var mediaRaw = video.poster || video.currentSrc || video.src || '';
+          if (mediaRaw && mediaRaw.indexOf('blob:') !== 0) {
+            mediaRaw = mediaRaw.split('?')[0];
+          }
           var authorHref = '';
-          var captionHint = '';
           if (holder && holder.querySelectorAll) {
             var links = holder.querySelectorAll('a[href^="/"]');
             for (var l = 0; l < links.length; l++) {
@@ -463,12 +480,9 @@ object InstagramWebConfig {
                 break;
               }
             }
-            captionHint = (holder.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
           }
 
-          var stablePart = authorHref + '|' + captionHint;
-          var src = video.poster || video.currentSrc || video.src || '';
-          var rawKey = stablePart.length > 2 ? stablePart : src;
+          var rawKey = mediaRaw.length > 5 ? mediaRaw : authorHref;
           if (rawKey.length > 1) {
             var hash = 0;
             for (var i = 0; i < rawKey.length; i++) {
@@ -539,7 +553,7 @@ object InstagramWebConfig {
           } catch (e) {}
         }
 
-        setInterval(evaluateCenteredReel, 450);
+        setInterval(evaluateCenteredReel, 350);
       }
     })();
     """.trimIndent()
