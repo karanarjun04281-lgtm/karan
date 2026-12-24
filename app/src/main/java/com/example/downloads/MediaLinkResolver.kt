@@ -128,7 +128,9 @@ object MediaLinkResolver {
               extractMeta(html, "og:title")?.let { title = decodeHtml(it) }
               extractMeta(html, "og:image")?.let { thumbnail = decodeHtml(it) }
               val candidateVideo =
-                extractMeta(html, "og:video:secure_url") ?: extractMeta(html, "og:video")
+                extractMeta(html, "og:video:secure_url")
+                  ?: extractMeta(html, "og:video")
+                  ?: extractEmbeddedMp4Url(html)
               if (candidateVideo != null && isDirectMediaUrl(decodeHtml(candidateVideo))) {
                 ogVideo = decodeHtml(candidateVideo)
               }
@@ -143,7 +145,7 @@ object MediaLinkResolver {
         if (directReady) {
           null
         } else {
-          "This link uses protected streaming. You can open it directly inside the app, or paste a direct .mp4/.mp3 media link to download."
+          "This platform uses protected streaming, so it cannot be saved directly as an offline .mp4 file. Tap 'Save Reel' to keep it in Downloads → All, or 'Open in App' to watch now."
         }
 
       ResolvedMediaShare(
@@ -166,6 +168,32 @@ object MediaLinkResolver {
       Regex("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"']$escaped[\"']", RegexOption.IGNORE_CASE)
     return pattern1.find(html)?.groupValues?.getOrNull(1)
       ?: pattern2.find(html)?.groupValues?.getOrNull(1)
+  }
+
+  private fun extractEmbeddedMp4Url(html: String): String? {
+    val patterns =
+      listOf(
+        Regex("\"(?:playable_url_quality_hd|playable_url|video_url)\"\\s*:\\s*\"(https?[^\"]+)\""),
+        Regex("\"contentUrl\"\\s*:\\s*\"(https?[^\"]+\\.mp4[^\"]*)\""),
+      )
+    for (pattern in patterns) {
+      val match = pattern.find(html)?.groupValues?.getOrNull(1) ?: continue
+      val unescaped =
+        match
+          .replace("\\/", "/")
+          .replace("\\u0026", "&")
+          .replace("\\u0025", "%")
+          .replace("\\\"", "\"")
+          .trim()
+      if (
+        (unescaped.startsWith("https://") || unescaped.startsWith("http://")) &&
+          !unescaped.contains("googlevideo.com") &&
+          isDirectMediaUrl(unescaped)
+      ) {
+        return unescaped
+      }
+    }
+    return null
   }
 
   private fun decodeHtml(value: String): String {

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
@@ -76,6 +77,7 @@ fun DownloadQualitySheet(
   media: ResolvedMediaShare,
   onDismiss: () -> Unit,
   onConfirmDownload: (ResolvedMediaShare, QualityOption) -> Unit,
+  onSaveBookmark: (ResolvedMediaShare) -> Unit,
   onOpenInApp: (ResolvedMediaShare) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -238,64 +240,73 @@ fun DownloadQualitySheet(
           } else {
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Honest status notice when link is protected streaming (no fake downloads!)
-            if (!media.isDirectDownloadable && !media.statusMessage.isNullOrBlank()) {
+            // Honest status notice when link uses protected streaming (no fake downloads!)
+            if (!media.isDirectDownloadable) {
               Surface(
-                color = Color(0xFF282026),
-                border = BorderStroke(1.dp, Color(0xFF5D3439)),
+                color = Color(0xFF1A2234),
+                border = BorderStroke(1.dp, Color(0xFF334B75)),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
               ) {
                 Row(
-                  modifier = Modifier.padding(10.dp),
+                  modifier = Modifier.padding(12.dp),
                   verticalAlignment = Alignment.Top,
                 ) {
                   Icon(
                     imageVector = Icons.Rounded.Info,
                     contentDescription = null,
-                    tint = Color(0xFFFF8F8F),
+                    tint = Color(0xFF7FB2FF),
                     modifier = Modifier.size(18.dp).padding(top = 1.dp),
                   )
                   Spacer(modifier = Modifier.width(8.dp))
                   Text(
-                    text = media.statusMessage,
-                    color = Color(0xFFF3D7D7),
-                    style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp),
+                    text =
+                      media.statusMessage
+                        ?: "This platform uses protected streaming. Tap 'Save Reel' to keep it in Downloads → All, or 'Open in App' to watch now.",
+                    color = Color(0xFFD8E6FF),
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                   )
                 }
               }
-            }
 
-            // Music / Audio section
-            QualitySectionHeader(
-              icon = Icons.Rounded.MusicNote,
-              title = stringResource(R.string.quality_music_section),
-            )
-            QualityOption.AUDIO_OPTIONS.forEach { option ->
-              QualityRadioRow(
-                option = option,
-                selected = selectedOption.id == option.id,
-                enabled = media.isDirectDownloadable,
-                onClick = { selectedOption = option },
+              Text(
+                text = "Quality picker (144P–1080P MP4 / MP3) activates automatically for direct .mp4 / .mp3 links.",
+                color = Color(0xFF8C92A8),
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp),
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
               )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = RowDivider, thickness = 1.dp)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Video section
-            QualitySectionHeader(
-              icon = Icons.Rounded.Videocam,
-              title = stringResource(R.string.quality_video_section),
-            )
-            QualityOption.VIDEO_OPTIONS.forEach { option ->
-              QualityRadioRow(
-                option = option,
-                selected = selectedOption.id == option.id,
-                enabled = media.isDirectDownloadable,
-                onClick = { selectedOption = option },
+            } else {
+              // Music / Audio section
+              QualitySectionHeader(
+                icon = Icons.Rounded.MusicNote,
+                title = stringResource(R.string.quality_music_section),
               )
+              QualityOption.AUDIO_OPTIONS.forEach { option ->
+                QualityRadioRow(
+                  option = option,
+                  selected = selectedOption.id == option.id,
+                  enabled = true,
+                  onClick = { selectedOption = option },
+                )
+              }
+
+              Spacer(modifier = Modifier.height(10.dp))
+              HorizontalDivider(color = RowDivider, thickness = 1.dp)
+              Spacer(modifier = Modifier.height(10.dp))
+
+              // Video section
+              QualitySectionHeader(
+                icon = Icons.Rounded.Videocam,
+                title = stringResource(R.string.quality_video_section),
+              )
+              QualityOption.VIDEO_OPTIONS.forEach { option ->
+                QualityRadioRow(
+                  option = option,
+                  selected = selectedOption.id == option.id,
+                  enabled = true,
+                  onClick = { selectedOption = option },
+                )
+              }
             }
           }
           Spacer(modifier = Modifier.height(12.dp))
@@ -333,8 +344,14 @@ fun DownloadQualitySheet(
             }
 
             Button(
-              onClick = { onConfirmDownload(media, selectedOption) },
-              enabled = !media.isLoading && media.isDirectDownloadable,
+              onClick = {
+                if (media.isDirectDownloadable) {
+                  onConfirmDownload(media, selectedOption)
+                } else {
+                  onSaveBookmark(media)
+                }
+              },
+              enabled = !media.isLoading,
               colors =
                 ButtonDefaults.buttonColors(
                   containerColor = PickerAccentRed,
@@ -346,13 +363,19 @@ fun DownloadQualitySheet(
               modifier = Modifier.weight(1f).testTag("confirm_quality_download_button"),
             ) {
               Icon(
-                imageVector = Icons.Rounded.Download,
+                imageVector =
+                  if (media.isDirectDownloadable) Icons.Rounded.Download else Icons.Rounded.BookmarkAdd,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
               Text(
-                text = stringResource(R.string.download_button),
+                text =
+                  if (media.isDirectDownloadable) {
+                    stringResource(R.string.download_button)
+                  } else {
+                    "Save Reel"
+                  },
                 fontWeight = FontWeight.Bold,
               )
             }

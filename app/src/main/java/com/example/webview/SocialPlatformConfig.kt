@@ -502,7 +502,7 @@ object SocialPlatformConfig {
           function awardOneStar(key) {
             if (window.__gvBatchScrolling) return false;
             var now = Date.now();
-            if (!hasRecentUserScroll() || now - lastAwardAt < 650) return false;
+            if (!hasRecentUserScroll() || now - lastAwardAt < 450) return false;
             lastAwardAt = now;
             if (window.GramViewBridge && window.GramViewBridge.onReelWatchTick) {
               window.GramViewBridge.onReelWatchTick(5, key);
@@ -766,15 +766,18 @@ object SocialPlatformConfig {
                   lastActiveKey = key;
                   return;
                 }
-                lastActiveKey = key;
                 if (!rewardedKeys[key]) {
-                  if (rewardedCount > 400) {
-                    rewardedKeys = Object.create(null);
-                    rewardedCount = 0;
+                  if (awardOneStar(key)) {
+                    lastActiveKey = key;
+                    if (rewardedCount > 400) {
+                      rewardedKeys = Object.create(null);
+                      rewardedCount = 0;
+                    }
+                    rewardedKeys[key] = true;
+                    rewardedCount++;
                   }
-                  rewardedKeys[key] = true;
-                  rewardedCount++;
-                  awardOneStar(key);
+                } else {
+                  lastActiveKey = key;
                 }
               }
             } catch (e) {}

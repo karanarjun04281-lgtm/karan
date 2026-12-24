@@ -340,6 +340,32 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
+  fun onSaveMediaBookmark(media: ResolvedMediaShare) {
+    val platformId = media.platform?.id ?: "link"
+    val item =
+      CapturedReelItem(
+        platformId = platformId,
+        pageUrl = media.originalUrl,
+        videoUrl = null,
+        title = media.title.ifBlank { "${media.platform?.label ?: "Saved"} Reel" },
+        thumbnailUrl = media.thumbnailUrl,
+      )
+    val saved = downloadRepo.saveReelBookmark(item)
+    refreshDownloads()
+    Toast.makeText(
+      appContext,
+      if (saved != null) "Saved to Downloads → All!" else "Already saved in Downloads → All",
+      Toast.LENGTH_SHORT,
+    )
+      .show()
+    _uiState.update {
+      it.copy(
+        pendingQualityMedia = null,
+        showDownloadsScreen = true,
+      )
+    }
+  }
+
   fun onOpenSharedMediaInApp(media: ResolvedMediaShare) {
     val targetPlatform = media.platform ?: _uiState.value.activePlatform
     _uiState.update { state ->

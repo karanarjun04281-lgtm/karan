@@ -106,10 +106,11 @@ private const val EXTRACT_ACTIVE_VIDEO_JS =
       var videos = document.querySelectorAll('video');
       for (var i = 0; i < videos.length; i++) {
         var v = videos[i];
-        var src = v.currentSrc || v.src || '';
+        var sourceEl = v.querySelector && v.querySelector('source[src^="http"]');
+        var src = v.currentSrc || v.src || (sourceEl ? sourceEl.src : '');
         var r = v.getBoundingClientRect();
         var area = Math.max(0, r.width) * Math.max(0, r.height);
-        if (src && src.indexOf('http') === 0 && area >= bestArea) {
+        if (src && src.indexOf('http') === 0 && src.indexOf('googlevideo.com') === -1 && area >= bestArea) {
           bestArea = area;
           best = src;
         }
@@ -620,6 +621,7 @@ fun GramViewApp(
         media = media,
         onDismiss = viewModel::onDismissQualitySheet,
         onConfirmDownload = viewModel::onConfirmQualityDownload,
+        onSaveBookmark = viewModel::onSaveMediaBookmark,
         onOpenInApp = viewModel::onOpenSharedMediaInApp,
         modifier = Modifier.fillMaxSize(),
       )

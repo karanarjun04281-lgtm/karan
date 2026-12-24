@@ -290,8 +290,7 @@ object InstagramWebConfig {
         var rewardedCount = 0;
         var lastActiveKey = null;
         var wasOnReelsRoute = false;
-        var pendingScrollForAward = false;
-        var scrollResetTimer = null;
+        var lastUserScrollAt = 0;
         var settleTimer = null;
         var touchStartY = null;
         var lastTouchY = null;
@@ -304,46 +303,45 @@ object InstagramWebConfig {
           return path.indexOf('/reels') !== -1 || path.indexOf('/reel/') !== -1;
         }
 
+        function hasRecentUserScroll() {
+          return lastUserScrollAt > 0 && (Date.now() - lastUserScrollAt) <= 8000;
+        }
+
         function awardOneReelStar(key) {
           if (window.__gvBatchScrolling) return false;
           var now = Date.now();
-          if (!pendingScrollForAward || now - lastAwardAt < 1000) return false;
+          if (!hasRecentUserScroll() || now - lastAwardAt < 450) return false;
           lastAwardAt = now;
-          pendingScrollForAward = false;
           if (window.GramViewBridge && window.GramViewBridge.onReelWatchTick) {
             window.GramViewBridge.onReelWatchTick(5, key);
           }
           return true;
         }
 
+        function scheduleReelCheck() {
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = setTimeout(evaluateCenteredReel, 140);
+          setTimeout(evaluateCenteredReel, 480);
+          setTimeout(evaluateCenteredReel, 950);
+        }
+
         function markReelUserScrolled() {
           if (window.__gvBatchScrolling) return;
           if (!isReelsPath()) {
-            pendingScrollForAward = false;
+            lastUserScrollAt = 0;
             return;
           }
-          pendingScrollForAward = true;
-          if (scrollResetTimer) clearTimeout(scrollResetTimer);
-          scrollResetTimer = setTimeout(function() {
-            pendingScrollForAward = false;
-          }, 3500);
-          if (settleTimer) clearTimeout(settleTimer);
-          settleTimer = setTimeout(evaluateCenteredReel, 220);
+          lastUserScrollAt = Date.now();
+          scheduleReelCheck();
         }
 
-        window.addEventListener('scroll', function() {
-          markReelUserScrolled();
-        }, { passive: true, capture: true });
-
+        window.addEventListener('scroll', markReelUserScrolled, { passive: true, capture: true });
         window.addEventListener('scrollend', function() {
-          if (isReelsPath()) {
-            setTimeout(evaluateCenteredReel, 100);
-          }
+          if (isReelsPath()) scheduleReelCheck();
         }, { passive: true, capture: true });
-
         window.addEventListener('wheel', function(e) {
           var dy = e && typeof e.deltaY === 'number' ? Math.abs(e.deltaY) : 60;
-          if (dy > 6) markReelUserScrolled();
+          if (dy > 5) markReelUserScrolled();
         }, { passive: true, capture: true });
 
         window.addEventListener('touchstart', function(e) {
@@ -359,17 +357,19 @@ object InstagramWebConfig {
             var step = lastTouchY !== null ? Math.abs(y - lastTouchY) : 0;
             lastTouchY = y;
             if (touchStartY === null) touchStartY = y;
-            if (step > 8 || Math.abs(y - touchStartY) > 16) {
+            if (step > 6 || Math.abs(y - touchStartY) > 14) {
               markReelUserScrolled();
             }
           }
         }, { passive: true, capture: true });
 
         window.addEventListener('touchend', function() {
+          var moved = touchStartY !== null && lastTouchY !== null && Math.abs(lastTouchY - touchStartY) > 14;
           touchStartY = null;
           lastTouchY = null;
-          if (pendingScrollForAward && isReelsPath()) {
-            setTimeout(evaluateCenteredReel, 200);
+          if (moved && isReelsPath()) {
+            lastUserScrollAt = Date.now();
+            scheduleReelCheck();
           }
         }, { passive: true, capture: true });
 
@@ -383,15 +383,35 @@ object InstagramWebConfig {
           var y = e.clientY;
           var step = lastPointerY !== null ? Math.abs(y - lastPointerY) : 0;
           lastPointerY = y;
-          if (step > 10) {
-            markReelUserScrolled();
-          }
+          if (step > 8) markReelUserScrolled();
         }, { passive: true, capture: true });
 
         window.addEventListener('pointerup', function() {
           pointerDown = false;
           lastPointerY = null;
         }, { passive: true, capture: true });
+
+        // Hook SPA URL updates (Instagram Reels updates /reels/SHORTCODE/ via pushState/replaceState)
+        try {
+          var igOrigPush = history.pushState;
+          if (typeof igOrigPush === 'function') {
+            history.pushState = function() {
+              var ret = igOrigPush.apply(this, arguments);
+              scheduleReelCheck();
+              return ret;
+            };
+          }
+          var igOrigReplace = history.replaceState;
+          if (typeof igOrigReplace === 'function') {
+            history.replaceState = function() {
+              var ret = igOrigReplace.apply(this, arguments);
+              scheduleReelCheck();
+              return ret;
+            };
+          }
+        } catch (e) {}
+        window.addEventListener('popstate', scheduleReelCheck, { passive: true });
+        window.addEventListener('hashchange', scheduleReelCheck, { passive: true });
 
         function findCenteredReelVideo() {
           var videos = document.querySelectorAll('video');
@@ -407,7 +427,7 @@ object InstagramWebConfig {
             var rect = v.getBoundingClientRect();
             var visibleHeight = Math.min(rect.bottom, vh) - Math.max(rect.top, 0);
             if (visibleHeight <= 0) continue;
-            var minRequired = Math.min(180, vh * 0.25);
+            var minRequired = Math.min(120, vh * 0.18);
             if (visibleHeight >= minRequired && visibleHeight > bestOverlap) {
               bestOverlap = visibleHeight;
               bestVideo = v;
@@ -428,7 +448,7 @@ object InstagramWebConfig {
           var holder = video.parentElement;
           while (holder && holder !== document.body) {
             var hRect = holder.getBoundingClientRect ? holder.getBoundingClientRect() : null;
-            if (hRect && hRect.height >= vh * 0.55) break;
+            if (hRect && hRect.height >= vh * 0.50) break;
             holder = holder.parentElement;
           }
 
@@ -466,7 +486,7 @@ object InstagramWebConfig {
             if (!onReels) {
               wasOnReelsRoute = false;
               lastActiveKey = null;
-              pendingScrollForAward = false;
+              lastUserScrollAt = 0;
               if (window.GramViewBridge && window.GramViewBridge.onReelStateChanged) {
                 window.GramViewBridge.onReelStateChanged(false);
               }
@@ -476,14 +496,15 @@ object InstagramWebConfig {
             if (!wasOnReelsRoute) {
               wasOnReelsRoute = true;
               lastActiveKey = null;
-              pendingScrollForAward = false;
             }
 
             var video = findCenteredReelVideo();
+            var urlHasId = /\/reels?\/([^\/?#]+)/i.test((window.location && window.location.pathname) || '');
+            var activePlayer = !!video || urlHasId;
             if (window.GramViewBridge && window.GramViewBridge.onReelStateChanged) {
-              window.GramViewBridge.onReelStateChanged(!!video);
+              window.GramViewBridge.onReelStateChanged(activePlayer);
             }
-            if (!video) return;
+            if (!activePlayer) return;
 
             var key = resolveReelKey(video);
             if (!key) return;
@@ -496,24 +517,29 @@ object InstagramWebConfig {
               return;
             }
 
-            if (key !== lastActiveKey && pendingScrollForAward) {
-              lastActiveKey = key;
+            if (key !== lastActiveKey) {
+              if (!hasRecentUserScroll()) {
+                lastActiveKey = key;
+                return;
+              }
               if (!rewardedKeys[key]) {
-                if (rewardedCount > 300) {
-                  rewardedKeys = Object.create(null);
-                  rewardedCount = 0;
+                if (awardOneReelStar(key)) {
+                  lastActiveKey = key;
+                  if (rewardedCount > 400) {
+                    rewardedKeys = Object.create(null);
+                    rewardedCount = 0;
+                  }
+                  rewardedKeys[key] = true;
+                  rewardedCount++;
                 }
-                rewardedKeys[key] = true;
-                rewardedCount++;
-                awardOneReelStar(key);
               } else {
-                pendingScrollForAward = false;
+                lastActiveKey = key;
               }
             }
           } catch (e) {}
         }
 
-        setInterval(evaluateCenteredReel, 550);
+        setInterval(evaluateCenteredReel, 450);
       }
     })();
     """.trimIndent()
