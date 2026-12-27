@@ -401,28 +401,28 @@ private fun ShareBarChip(
   Box(
     modifier =
       Modifier.height(38.dp)
-        .padding(start = 2.dp, end = 2.dp)
-        .clip(RoundedCornerShape(9.dp))
+        .padding(start = 1.dp, end = 1.dp)
+        .clip(RoundedCornerShape(8.dp))
         .clickable(onClick = onClick)
         .testTag("top_bar_share_button"),
     contentAlignment = Alignment.Center,
   ) {
     Surface(
-      shape = RoundedCornerShape(9.dp),
+      shape = RoundedCornerShape(8.dp),
       color = if (onDarkBackground) Color(0xFF1F2638) else Color(0xFF141824),
       border =
         BorderStroke(
-          1.4.dp,
+          1.3.dp,
           if (onDarkBackground) Color(0xFF5A6585) else Color(0xFF0A0D14),
         ),
-      modifier = Modifier.size(32.dp),
+      modifier = Modifier.size(29.dp),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
           imageVector = Icons.Rounded.Share,
           contentDescription = stringResource(R.string.cd_share_app_link),
           tint = Color.White,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(16.dp),
         )
       }
     }
@@ -438,7 +438,7 @@ private fun PlatformBarToggleChip(
   Box(
     modifier =
       Modifier.height(38.dp)
-        .width(26.dp)
+        .width(23.dp)
         .clip(CircleShape)
         .clickable(onClick = onClick)
         .testTag("toggle_platform_bar_button"),
@@ -446,7 +446,7 @@ private fun PlatformBarToggleChip(
   ) {
     Box(
       modifier =
-        Modifier.size(22.dp)
+        Modifier.size(20.dp)
           .clip(CircleShape)
           .background(if (onDarkBackground) Color(0xFF272A38) else Color(0xFFE9EBF2)),
       contentAlignment = Alignment.Center,
@@ -459,7 +459,7 @@ private fun PlatformBarToggleChip(
             if (expanded) R.string.cd_toggle_platforms_hide else R.string.cd_toggle_platforms_show
           ),
         tint = if (onDarkBackground) Color.White else Color(0xFF1F2330),
-        modifier = Modifier.size(16.dp),
+        modifier = Modifier.size(15.dp),
       )
     }
   }
@@ -552,77 +552,70 @@ private fun NativeReelStarsFallbackBar(
     modifier =
       Modifier.fillMaxSize()
         .background(HeaderBarBg)
-        .padding(horizontal = 12.dp),
+        .padding(horizontal = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.weight(1f, fill = false),
+    ) {
       Icon(
         imageVector = Icons.Rounded.Star,
         contentDescription = stringResource(R.string.cd_star_icon),
         tint = StarPink,
-        modifier = Modifier.size(18.dp),
+        modifier = Modifier.size(16.dp),
       )
-      Spacer(modifier = Modifier.width(6.dp))
+      Spacer(modifier = Modifier.width(4.dp))
       Text(
         text = stringResource(R.string.reel_stars_title),
         color = Color(0xFFF3F4F8),
         style =
           MaterialTheme.typography.titleSmall.copy(
             fontWeight = FontWeight.SemiBold,
-            fontSize = 15.sp,
+            fontSize = 13.sp,
           ),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
       if (isReelActivelyPlaying) {
-        Spacer(modifier = Modifier.width(6.dp))
-        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(ActiveGreen))
+        Spacer(modifier = Modifier.width(4.dp))
+        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ActiveGreen))
       }
     }
 
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-      PlatformBarToggleChip(
-        expanded = isPlatformBarExpanded,
-        onDarkBackground = true,
-        onClick = onTogglePlatformBar,
-      )
-      ShareBarChip(
-        onDarkBackground = true,
-        onClick = onShareClick,
-      )
       Surface(
         shape = RoundedCornerShape(50),
         color = HeaderPillBg,
         border = BorderStroke(1.dp, HeaderPillBorder),
         modifier =
-          Modifier.minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(50))
+          Modifier.clip(RoundedCornerShape(50))
             .clickable(onClick = onOpenSiteClick)
             .testTag("open_starwin_site_button"),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+          modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
             contentDescription = stringResource(R.string.cd_open_site_icon),
             tint = Color(0xFFD0D4E4),
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(12.dp),
           )
-          Spacer(modifier = Modifier.width(5.dp))
+          Spacer(modifier = Modifier.width(3.dp))
           Text(
             text = stringResource(R.string.open_site_button),
             color = Color.White,
             style =
               MaterialTheme.typography.labelMedium.copy(
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 10.sp,
-                letterSpacing = (-0.2).sp,
+                fontSize = 9.5.sp,
+                letterSpacing = (-0.3).sp,
               ),
             maxLines = 1,
           )
@@ -634,49 +627,43 @@ private fun NativeReelStarsFallbackBar(
         color = HeaderPillBg,
         border = BorderStroke(1.dp, if (showEarnedPulse) StarPink else HeaderPillBorder),
         modifier =
-          Modifier.minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(50))
+          Modifier.clip(RoundedCornerShape(50))
             .clickable(onClick = onStarsClick)
             .testTag("star_count_pill"),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Star,
             contentDescription = stringResource(R.string.cd_star_icon),
             tint = StarPink,
-            modifier = Modifier.size(15.dp).scale(starScale),
+            modifier = Modifier.size(13.dp).scale(starScale),
           )
-          Spacer(modifier = Modifier.width(4.dp))
+          Spacer(modifier = Modifier.width(3.dp))
           Text(
             text = starsCount.toString(),
             color = Color.White,
             style =
               MaterialTheme.typography.labelMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
               ),
             maxLines = 1,
           )
-          AnimatedVisibility(
-            visible = showEarnedPulse,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
-          ) {
-            Text(
-              text = " " + stringResource(R.string.star_earned_badge),
-              color = StarPink,
-              style =
-                MaterialTheme.typography.labelSmall.copy(
-                  fontWeight = FontWeight.ExtraBold,
-                  fontSize = 11.sp,
-                ),
-            )
-          }
         }
       }
+
+      PlatformBarToggleChip(
+        expanded = isPlatformBarExpanded,
+        onDarkBackground = true,
+        onClick = onTogglePlatformBar,
+      )
+      ShareBarChip(
+        onDarkBackground = true,
+        onClick = onShareClick,
+      )
     }
   }
 }
@@ -821,7 +808,7 @@ private val BAR_BRIDGE_JS =
           s.id = 'gv-compact-bar-style';
           s.textContent = [
             'html, body { box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: 100% !important; height: 42px !important; min-height: 0 !important; max-height: 42px !important; overflow: hidden !important; background: #FFFFFF !important; }',
-            '#root, #app { box-sizing: border-box !important; margin: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; padding-right: 76px !important; min-height: 0 !important; max-height: 42px !important; max-width: 100% !important; overflow: hidden !important; background: #FFFFFF !important; }',
+            '#root, #app { box-sizing: border-box !important; margin: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; padding-right: 74px !important; min-height: 0 !important; max-height: 42px !important; max-width: 100% !important; overflow: hidden !important; background: #FFFFFF !important; }',
             'main, header, header > div, #root > div, #app > div { box-sizing: border-box !important; min-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; max-height: 42px !important; max-width: 100% !important; }'
           ].join('\n');
           (document.head || document.documentElement).appendChild(s);
@@ -844,17 +831,19 @@ private val BAR_BRIDGE_JS =
             if (parent) {
               parent.style.setProperty('font-weight', '800', 'important');
               parent.style.setProperty('color', '#0F172A', 'important');
-              parent.style.setProperty('font-size', '10.5px', 'important');
-              parent.style.setProperty('letter-spacing', '-0.25px', 'important');
+              parent.style.setProperty('font-size', '9.5px', 'important');
+              parent.style.setProperty('letter-spacing', '-0.35px', 'important');
               parent.style.setProperty('white-space', 'nowrap', 'important');
             }
             var btn = parent && parent.closest ? parent.closest('a, button, [role="button"]') : parent;
             if (btn) {
-              btn.style.setProperty('padding-left', '6px', 'important');
-              btn.style.setProperty('padding-right', '6px', 'important');
-              btn.style.setProperty('gap', '3px', 'important');
+              btn.style.setProperty('padding-left', '5px', 'important');
+              btn.style.setProperty('padding-right', '5px', 'important');
+              btn.style.setProperty('gap', '2px', 'important');
               btn.style.setProperty('white-space', 'nowrap', 'important');
-              btn.style.setProperty('flex', '0 0 auto', 'important');
+              btn.style.setProperty('flex', '0 1 auto', 'important');
+              btn.style.setProperty('max-width', '145px', 'important');
+              btn.style.setProperty('overflow', 'hidden', 'important');
             }
           }
         }
@@ -883,6 +872,8 @@ private val BAR_BRIDGE_JS =
           }
         }
         if (!titleEl) return;
+        titleEl.style.setProperty('font-size', '12px', 'important');
+        titleEl.style.setProperty('white-space', 'nowrap', 'important');
 
         // Walk up from titleEl to find the top bar flex container
         var barRow = titleEl.parentElement;
@@ -890,7 +881,7 @@ private val BAR_BRIDGE_JS =
           var cs = window.getComputedStyle(barRow);
           var rect = barRow.getBoundingClientRect();
           if (cs && (cs.display.indexOf('flex') !== -1 || cs.justifyContent === 'space-between') &&
-              rect.width >= window.innerWidth * 0.65 && barRow.children.length >= 2) {
+              rect.width >= window.innerWidth * 0.6 && barRow.children.length >= 2) {
             break;
           }
           barRow = barRow.parentElement;
@@ -900,25 +891,35 @@ private val BAR_BRIDGE_JS =
           barRow.style.setProperty('display', 'flex', 'important');
           barRow.style.setProperty('align-items', 'center', 'important');
           barRow.style.setProperty('justify-content', 'flex-start', 'important');
-          barRow.style.setProperty('gap', '6px', 'important');
-          barRow.style.setProperty('padding-left', '6px', 'important');
+          barRow.style.setProperty('gap', '4px', 'important');
+          barRow.style.setProperty('padding-left', '5px', 'important');
           barRow.style.setProperty('padding-right', '4px', 'important');
           barRow.style.setProperty('padding-top', '0px', 'important');
           barRow.style.setProperty('padding-bottom', '0px', 'important');
           barRow.style.setProperty('height', '42px', 'important');
           barRow.style.setProperty('min-height', '0px', 'important');
+          barRow.style.setProperty('max-width', 'calc(100vw - 72px)', 'important');
+          barRow.style.setProperty('box-sizing', 'border-box', 'important');
 
           for (var c = 0; c < barRow.children.length; c++) {
             var child = barRow.children[c];
             var childRect = child.getBoundingClientRect();
-            // Collapse empty flex spacers if any
             if ((child.textContent || '').trim() === '' && child.querySelectorAll('svg, img, button, a').length === 0) {
               child.style.setProperty('display', 'none', 'important');
               continue;
             }
             child.style.setProperty('margin-left', '0px', 'important');
             child.style.setProperty('margin-right', '0px', 'important');
-            child.style.setProperty('flex', '0 0 auto', 'important');
+            child.style.setProperty('flex-shrink', '0', 'important');
+            var cText = (child.textContent || '').trim();
+            if (cText.length > 0 && cText.length <= 6 && child.querySelectorAll('svg').length > 0) {
+              // Compact the live red star pill so it NEVER gets clipped behind the ^ arrow
+              child.style.setProperty('padding-left', '6px', 'important');
+              child.style.setProperty('padding-right', '6px', 'important');
+              child.style.setProperty('font-size', '11.5px', 'important');
+              child.style.setProperty('white-space', 'nowrap', 'important');
+              child.style.setProperty('overflow', 'visible', 'important');
+            }
             var ccs = window.getComputedStyle(child);
             if (ccs && (ccs.position === 'fixed' || ccs.position === 'absolute')) {
               child.style.setProperty('position', 'relative', 'important');
@@ -928,33 +929,59 @@ private val BAR_BRIDGE_JS =
               child.style.setProperty('bottom', 'auto', 'important');
               child.style.setProperty('transform', 'none', 'important');
             }
-            if (childRect.width > window.innerWidth * 0.45 && child.contains(titleEl)) {
+            if (childRect.width > window.innerWidth * 0.38 && child.contains(titleEl)) {
               child.style.setProperty('width', 'auto', 'important');
             }
           }
         }
-
-        // Fallback: if the red Star button itself is fixed/absolute on the right edge, pull it right next to StarWin Arena
-        var titleRect = titleEl.getBoundingClientRect();
-        var candidates = appRoot.querySelectorAll('a, button, [role="button"]');
-        for (var k = 0; k < candidates.length; k++) {
-          var btn = candidates[k];
-          if (btn === titleEl || btn.contains(titleEl)) continue;
-          var btnRect = btn.getBoundingClientRect();
-          if (btnRect.width <= 0 || btnRect.height <= 0) continue;
-          var bcs = window.getComputedStyle(btn);
-          if (bcs && (bcs.position === 'fixed' || bcs.position === 'absolute') && btnRect.right > window.innerWidth * 0.55) {
-            var targetLeft = Math.min(Math.round(titleRect.right + 12), Math.max(120, Math.round(window.innerWidth * 0.42)));
-            btn.style.setProperty('right', 'auto', 'important');
-            btn.style.setProperty('left', targetLeft + 'px', 'important');
-            btn.style.setProperty('top', '50%', 'important');
-            btn.style.setProperty('bottom', 'auto', 'important');
-            btn.style.setProperty('transform', 'translateY(-50%)', 'important');
-            btn.style.setProperty('z-index', '999999', 'important');
-          }
-        }
       } catch (e) {}
     }
+
+    // Install instant 1-tap portal launcher BEFORE any React timeout so first tap ALWAYS opens immediately!
+    var lastOpenAt = 0;
+    function openPortalOnce(url) {
+      var now = Date.now();
+      if (now - lastOpenAt < 450) return;
+      lastOpenAt = now;
+      var dest = (url && url.indexOf('http') === 0) ? url : '${StarWinConfig.SITE_BASE_URL}';
+      if (window.StarWinHostBridge && window.StarWinHostBridge.requestOpenPortal) {
+        window.StarWinHostBridge.requestOpenPortal(dest);
+      }
+    }
+
+    function installInstantClickBridge() {
+      if (window.__gvBarBridgeInstalled) return;
+      window.__gvBarBridgeInstalled = true;
+
+      function handleBarActivation(e) {
+        var raw = e.target;
+        var rootEl = document.getElementById('root') || document.getElementById('app') || document.body;
+        var target = raw && raw.closest ? raw.closest('a, button, [role="button"]') : null;
+        if (!target && !(raw && rootEl && rootEl.contains(raw))) return;
+
+        var href = target ? (target.getAttribute('href') || '') : '';
+        if (href && href.indexOf('mode=reel-bar') === -1) {
+          e.preventDefault();
+          e.stopPropagation();
+          var absUrl = href.indexOf('http') === 0 ? href : (window.location.origin + (href.indexOf('/') === 0 ? href : '/' + href));
+          openPortalOnce(absUrl);
+          return;
+        }
+
+        // Open immediately on the VERY FIRST tap on Play Games / Star pill / bar item
+        var txt = ((target ? target.textContent : raw.textContent) || '').trim().toLowerCase();
+        if (txt.indexOf('play games') !== -1 || txt.indexOf('reel stars') !== -1 || txt.indexOf('starwin') !== -1 || target) {
+          e.preventDefault();
+          e.stopPropagation();
+          openPortalOnce('${StarWinConfig.SITE_BASE_URL}');
+        }
+      }
+
+      document.addEventListener('touchend', handleBarActivation, { capture: true, passive: false });
+      document.addEventListener('click', handleBarActivation, true);
+    }
+
+    installInstantClickBridge();
 
     setTimeout(function() {
       try {
@@ -979,48 +1006,23 @@ private val BAR_BRIDGE_JS =
         }
         if (!isCompactBar) return;
 
-        if (!window.__gvBarBridgeInstalled) {
-          window.__gvBarBridgeInstalled = true;
-
-          var rootEl = document.getElementById('root') || document.getElementById('app') || document.body;
-          if (rootEl) {
-            var rTimer = null;
-            new MutationObserver(function() {
-              if (rTimer) return;
-              rTimer = setTimeout(function() {
-                rTimer = null;
-                repositionStarButtonNextToTitle();
-              }, 120);
-            }).observe(rootEl, { childList: true, subtree: true });
-          }
-
-          document.addEventListener('click', function(e) {
-            var raw = e.target;
-            var target = raw && raw.closest ? raw.closest('a, button, [role="button"]') : null;
-            var href = target ? (target.getAttribute('href') || '') : '';
-            if (href && href.indexOf('mode=reel-bar') === -1) {
-              e.preventDefault();
-              e.stopPropagation();
-              var absUrl = href.indexOf('http') === 0 ? href : (window.location.origin + (href.indexOf('/') === 0 ? href : '/' + href));
-              window.StarWinHostBridge && window.StarWinHostBridge.requestOpenPortal(absUrl);
-              return;
-            }
-
-            // Let React handle any local action briefly; if we're still in mode=reel-bar, open the full site inside the APK
-            if (target || (raw && rootEl && rootEl.contains(raw))) {
-              setTimeout(function() {
-                if (window.location.href.indexOf('mode=reel-bar') !== -1) {
-                  window.StarWinHostBridge && window.StarWinHostBridge.requestOpenPortal('${StarWinConfig.SITE_BASE_URL}');
-                }
-              }, 90);
-            }
-          }, true);
+        var rootEl = document.getElementById('root') || document.getElementById('app') || document.body;
+        if (rootEl && !window.__gvBarObsInstalled) {
+          window.__gvBarObsInstalled = true;
+          var rTimer = null;
+          new MutationObserver(function() {
+            if (rTimer) return;
+            rTimer = setTimeout(function() {
+              rTimer = null;
+              repositionStarButtonNextToTitle();
+            }, 180);
+          }).observe(rootEl, { childList: true, subtree: true });
         }
       } catch (e) {
         if (window.StarWinHostBridge && window.StarWinHostBridge.onBarPageValidated) {
           window.StarWinHostBridge.onBarPageValidated(false);
         }
       }
-    }, 150);
+    }, 100);
   })();
   """.trimIndent()

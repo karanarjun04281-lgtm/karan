@@ -300,9 +300,6 @@ fun MultiPlatformWebViewHost(
               object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                   super.onProgressChanged(view, newProgress)
-                  if (newProgress >= 45) {
-                    view?.evaluateJavascript(enhancementJs, null)
-                  }
                   viewModel.onProgressChanged(platform, newProgress)
                 }
 

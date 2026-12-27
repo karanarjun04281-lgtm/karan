@@ -117,6 +117,9 @@ object InstagramWebConfig {
   val ENHANCEMENT_JS: String =
     """
     (function() {
+      if (window.__gramViewStyleInjected && window.__gramViewReelTracker) {
+        return;
+      }
       if (!window.__gramViewStyleInjected) {
         window.__gramViewStyleInjected = true;
         try {
@@ -201,7 +204,7 @@ object InstagramWebConfig {
             break;
           }
           var rect = current.getBoundingClientRect();
-          var textLen = (current.innerText || '').trim().length;
+          var textLen = (current.textContent || '').trim().length;
           if (rect.height > 0 && rect.height <= 120 && textLen <= 130) {
             target = current;
             current = current.parentElement;
@@ -219,8 +222,52 @@ object InstagramWebConfig {
         target.dataset.gvHidden = '1';
       }
 
+      var lastHideScanAt = 0;
+      var activeScrollingUntil = 0;
+      function markScrollBusy() {
+        activeScrollingUntil = Date.now() + 700;
+      }
+      if (!window.__gvPerfScrollHook) {
+        window.__gvPerfScrollHook = true;
+        window.addEventListener('touchmove', markScrollBusy, { passive: true, capture: true });
+        window.addEventListener('scroll', markScrollBusy, { passive: true, capture: true });
+      }
+
+      function tuneVideoPreload() {
+        try {
+          var videos = document.querySelectorAll('video');
+          var vh = window.innerHeight || 800;
+          var activeVid = null;
+          var bestOv = 0;
+          for (var j = 0; j < videos.length; j++) {
+            var vid = videos[j];
+            if (!vid.hasAttribute('playsinline')) {
+              vid.setAttribute('playsinline', '');
+              vid.setAttribute('webkit-playsinline', '');
+            }
+            var r = vid.getBoundingClientRect();
+            var ov = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+            if (ov > bestOv) { bestOv = ov; activeVid = vid; }
+          }
+          // Send 100% of slow mobile network bandwidth to the active visible Reel only!
+          for (var k = 0; k < videos.length; k++) {
+            var v = videos[k];
+            var desired = (v === activeVid) ? 'auto' : 'metadata';
+            if (v.getAttribute('preload') !== desired) {
+              v.setAttribute('preload', desired);
+              try { v.preload = desired; } catch (err) {}
+            }
+          }
+        } catch (e) {}
+      }
+
       window.__gramViewHideAppPrompts = function() {
         try {
+          tuneVideoPreload();
+          var now = Date.now();
+          if (now < activeScrollingUntil || now - lastHideScanAt < 1200) return;
+          lastHideScanAt = now;
+
           var storeLinks = document.querySelectorAll('a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"]');
           for (var s = 0; s < storeLinks.length; s++) {
             hidePromptContainer(storeLinks[s]);
@@ -230,7 +277,7 @@ object InstagramWebConfig {
             var dlg = dialogs[d];
             if (dlg.dataset.gvHidden === '1') continue;
             if (dlg.querySelector && dlg.querySelector('input, textarea, video')) continue;
-            var dText = (dlg.innerText || dlg.textContent || '').replace(/\s+/g, ' ').trim();
+            var dText = (dlg.textContent || '').replace(/\s+/g, ' ').trim();
             if (dText.length > 0 && dText.length <= 240 && igPromoRegex.test(dText)) {
               var dl = dText.toLowerCase();
               if (dl.indexOf('log in') === -1 && dl.indexOf('sign in') === -1 && dl.indexOf('password') === -1) {
@@ -239,27 +286,19 @@ object InstagramWebConfig {
               }
             }
           }
-          var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"], span');
+          // Skip expensive button text sweeps while user is actively scrolling inside /reels/
+          var p = (window.location && window.location.pathname) || '';
+          if (p.indexOf('/reels') !== -1 || p.indexOf('/reel/') !== -1) return;
+
+          var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"]');
           for (var i = 0; i < candidates.length; i++) {
             var el = candidates[i];
             if (el.dataset.gvHidden === '1') continue;
-            var raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            var raw = (el.textContent || '').replace(/\s+/g, ' ').trim();
             if (raw.length === 0 || raw.length > 90) continue;
             var text = raw.toLowerCase();
-            if (exactPromptTexts[text] || ((el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && igPromoRegex.test(raw))) {
+            if (exactPromptTexts[text] || igPromoRegex.test(raw)) {
               hidePromptContainer(el);
-            }
-          }
-          var videos = document.querySelectorAll('video');
-          for (var j = 0; j < videos.length; j++) {
-            var vid = videos[j];
-            if (!vid.hasAttribute('playsinline')) {
-              vid.setAttribute('playsinline', '');
-              vid.setAttribute('webkit-playsinline', '');
-            }
-            if (vid.getAttribute('preload') !== 'auto') {
-              vid.setAttribute('preload', 'auto');
-              try { vid.preload = 'auto'; } catch (err) {}
             }
           }
         } catch (e) {}
@@ -275,7 +314,7 @@ object InstagramWebConfig {
           timer = setTimeout(function() {
             timer = null;
             window.__gramViewHideAppPrompts();
-          }, 250);
+          }, 900);
         });
         observer.observe(document.body, { childList: true, subtree: true });
       }

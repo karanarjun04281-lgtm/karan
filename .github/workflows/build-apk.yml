@@ -147,26 +147,36 @@ jobs:
 
       - name: Upload Release APK Artifact
         if: ${{ steps.config.outputs.build_type == 'release' }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/ArenaInstagram.apk
+
+      - name: Upload ArenaInstagram.apk Release Artifact
+        if: ${{ steps.config.outputs.build_type == 'release' }}
         uses: actions/upload-artifact@v4
         with:
-          name: Arena-Instagram-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: ArenaInstagram-release-apk
+          path: app/build/outputs/apk/release/ArenaInstagram.apk
           if-no-files-found: error
 
       - name: Upload Release AAB Artifact
         if: ${{ steps.config.outputs.build_type == 'aab' }}
         uses: actions/upload-artifact@v4
         with:
-          name: Arena-Instagram-release-aab
+          name: ArenaInstagram-release-aab
           path: app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
+
+      - name: Prepare Debug APK Name
+        if: ${{ steps.config.outputs.build_type == 'debug' }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/ArenaInstagram-debug.apk
 
       - name: Upload Debug APK Artifact
         if: ${{ steps.config.outputs.build_type == 'debug' }}
         uses: actions/upload-artifact@v4
         with:
-          name: Arena-Instagram-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ArenaInstagram-debug-apk
+          path: app/build/outputs/apk/debug/ArenaInstagram-debug.apk
           if-no-files-found: error
 
       - name: Clean up temporary keystore
