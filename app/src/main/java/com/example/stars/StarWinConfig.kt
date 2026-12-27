@@ -59,11 +59,12 @@ object StarWinConfig {
             reelId: '$escapedReelId',
             eventId: eventId
           };
-          window.postMessage(payload, '*');
           if (hasJsApi) {
             window.StarWinReels.trackWatchSeconds($seconds, '$escapedReelId');
           } else if (window.StarWinArena && typeof window.StarWinArena.addStars === 'function') {
             window.StarWinArena.addStars(1, '$escapedReelId');
+          } else {
+            window.postMessage(payload, '*');
           }
 
           if ($reportToHostBridge && window.StarWinHostBridge && window.StarWinHostBridge.onBarTickOutcome) {
@@ -124,11 +125,12 @@ object StarWinConfig {
                   reelId: item.reelId,
                   eventId: item.eventId
                 };
-                window.postMessage(payload, '*');
                 if (window.StarWinReels && typeof window.StarWinReels.trackWatchSeconds === 'function') {
                   window.StarWinReels.trackWatchSeconds(item.seconds, item.reelId);
                 } else if (window.StarWinArena && typeof window.StarWinArena.addStars === 'function') {
                   window.StarWinArena.addStars(1, item.reelId);
+                } else {
+                  window.postMessage(payload, '*');
                 }
               } catch (e) {}
             }, idx * 120);
