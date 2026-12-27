@@ -143,7 +143,10 @@ object InstagramWebConfig {
             style.id = styleId;
             style.textContent = [
               'html, body { overscroll-behavior-y: contain !important; -webkit-overflow-scrolling: touch !important; }',
-              'a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"] { display: none !important; visibility: hidden !important; height: 0 !important; opacity: 0 !important; pointer-events: none !important; }'
+              'a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"], a[href*="onelink.me"], [aria-label*="Open app" i], [aria-label*="Open in app" i], [aria-label*="Open the app" i], [aria-label*="Use the app" i], [aria-label*="Get the app" i] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; opacity: 0 !important; pointer-events: none !important; }',
+              '.gv-reels-dark, .gv-reels-dark body { background-color: #000000 !important; }',
+              '.gv-reels-snap-container { scroll-snap-type: y mandatory !important; overscroll-behavior-y: contain !important; -webkit-overflow-scrolling: touch !important; }',
+              '.gv-reels-snap-container > * { scroll-snap-align: start !important; scroll-snap-stop: always !important; }'
             ].join('\n');
             (document.head || document.documentElement).appendChild(style);
           }
@@ -152,6 +155,7 @@ object InstagramWebConfig {
 
       var exactPromptTexts = {
         'open app': true,
+        'open the app': true,
         'open in app': true,
         'open in the app': true,
         'open instagram': true,
@@ -224,51 +228,101 @@ object InstagramWebConfig {
 
       var lastHideScanAt = 0;
       var activeScrollingUntil = 0;
+      var snapTimer = null;
+      var lastSnapContainer = null;
+
       function markScrollBusy() {
         activeScrollingUntil = Date.now() + 700;
       }
-      if (!window.__gvPerfScrollHook) {
-        window.__gvPerfScrollHook = true;
-        window.addEventListener('touchmove', markScrollBusy, { passive: true, capture: true });
-        window.addEventListener('scroll', markScrollBusy, { passive: true, capture: true });
-      }
 
-      function tuneVideoPreload() {
+      function applyReelsSnapLock() {
         try {
+          var p = (window.location && window.location.pathname) || '';
+          var onReels = p.indexOf('/reels') !== -1 || p.indexOf('/reel/') !== -1;
+          if (onReels) {
+            if (!document.documentElement.classList.contains('gv-reels-dark')) {
+              document.documentElement.classList.add('gv-reels-dark');
+            }
+          } else {
+            document.documentElement.classList.remove('gv-reels-dark');
+            if (lastSnapContainer) {
+              lastSnapContainer.classList.remove('gv-reels-snap-container');
+              lastSnapContainer = null;
+            }
+            return;
+          }
+
           var videos = document.querySelectorAll('video');
-          var vh = window.innerHeight || 800;
-          var activeVid = null;
-          var bestOv = 0;
           for (var j = 0; j < videos.length; j++) {
             var vid = videos[j];
             if (!vid.hasAttribute('playsinline')) {
               vid.setAttribute('playsinline', '');
               vid.setAttribute('webkit-playsinline', '');
             }
-            var r = vid.getBoundingClientRect();
-            var ov = Math.min(r.bottom, vh) - Math.max(r.top, 0);
-            if (ov > bestOv) { bestOv = ov; activeVid = vid; }
           }
-          // Send 100% of slow mobile network bandwidth to the active visible Reel only!
-          for (var k = 0; k < videos.length; k++) {
-            var v = videos[k];
-            var desired = (v === activeVid) ? 'auto' : 'metadata';
-            if (v.getAttribute('preload') !== desired) {
-              v.setAttribute('preload', desired);
-              try { v.preload = desired; } catch (err) {}
+
+          // Locate the real vertical scroll container holding the Reels feed and enforce 1-swipe 1-reel snap!
+          if (videos.length > 0 && (!lastSnapContainer || !document.body.contains(lastSnapContainer))) {
+            var vh = window.innerHeight || 720;
+            var el = videos[0].parentElement;
+            while (el && el !== document.body && el !== document.documentElement) {
+              var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+              var scrollable = el.scrollHeight > el.clientHeight + 120 &&
+                el.clientHeight >= vh * 0.6 &&
+                (!cs || cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay');
+              if (scrollable) {
+                el.classList.add('gv-reels-snap-container');
+                lastSnapContainer = el;
+                break;
+              }
+              el = el.parentElement;
             }
           }
         } catch (e) {}
       }
 
+      if (!window.__gvPerfScrollHook) {
+        window.__gvPerfScrollHook = true;
+        window.addEventListener('touchmove', markScrollBusy, { passive: true, capture: true });
+        window.addEventListener('scroll', markScrollBusy, { passive: true, capture: true });
+        // Guarantee crisp single-Reel alignment after user lifts finger (no half-and-half stops!)
+        window.addEventListener('touchend', function() {
+          if (snapTimer) clearTimeout(snapTimer);
+          snapTimer = setTimeout(function() {
+            try {
+              var p = (window.location && window.location.pathname) || '';
+              if (p.indexOf('/reels') === -1 && p.indexOf('/reel/') === -1) return;
+              var videos = document.querySelectorAll('video');
+              var vh = window.innerHeight || 720;
+              var best = null;
+              var bestOv = 0;
+              for (var i = 0; i < videos.length; i++) {
+                var r = videos[i].getBoundingClientRect();
+                var ov = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+                if (ov > bestOv) { bestOv = ov; best = videos[i]; }
+              }
+              if (best && bestOv > vh * 0.25 && bestOv < vh * 0.72) {
+                var card = best.parentElement;
+                while (card && card !== document.body && card.getBoundingClientRect().height < vh * 0.7) {
+                  card = card.parentElement;
+                }
+                if (card && card !== document.body && typeof card.scrollIntoView === 'function') {
+                  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+              }
+            } catch (e) {}
+          }, 420);
+        }, { passive: true, capture: true });
+      }
+
       window.__gramViewHideAppPrompts = function() {
         try {
-          tuneVideoPreload();
+          applyReelsSnapLock();
           var now = Date.now();
-          if (now < activeScrollingUntil || now - lastHideScanAt < 1200) return;
+          if (now < activeScrollingUntil || now - lastHideScanAt < 1000) return;
           lastHideScanAt = now;
 
-          var storeLinks = document.querySelectorAll('a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"]');
+          var storeLinks = document.querySelectorAll('a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"], a[href*="onelink.me"]');
           for (var s = 0; s < storeLinks.length; s++) {
             hidePromptContainer(storeLinks[s]);
           }
@@ -286,16 +340,12 @@ object InstagramWebConfig {
               }
             }
           }
-          // Skip expensive button text sweeps while user is actively scrolling inside /reels/
-          var p = (window.location && window.location.pathname) || '';
-          if (p.indexOf('/reels') !== -1 || p.indexOf('/reel/') !== -1) return;
-
           var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"]');
           for (var i = 0; i < candidates.length; i++) {
             var el = candidates[i];
             if (el.dataset.gvHidden === '1') continue;
             var raw = (el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (raw.length === 0 || raw.length > 90) continue;
+            if (raw.length === 0 || raw.length > 75) continue;
             var text = raw.toLowerCase();
             if (exactPromptTexts[text] || igPromoRegex.test(raw)) {
               hidePromptContainer(el);
@@ -314,7 +364,7 @@ object InstagramWebConfig {
           timer = setTimeout(function() {
             timer = null;
             window.__gramViewHideAppPrompts();
-          }, 900);
+          }, 700);
         });
         observer.observe(document.body, { childList: true, subtree: true });
       }

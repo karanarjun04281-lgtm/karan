@@ -190,6 +190,11 @@ fun MultiPlatformWebViewHost(
                 ViewGroup.LayoutParams.MATCH_PARENT,
               )
             visibility = if (platform == activePlatform) View.VISIBLE else View.GONE
+            if (platform == SocialPlatform.INSTAGRAM) {
+              setBackgroundColor(android.graphics.Color.BLACK)
+            } else {
+              setBackgroundColor(android.graphics.Color.parseColor("#0E0F14"))
+            }
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -298,6 +303,10 @@ fun MultiPlatformWebViewHost(
 
             webChromeClient =
               object : WebChromeClient() {
+                override fun getDefaultVideoPoster(): Bitmap {
+                  return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                }
+
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                   super.onProgressChanged(view, newProgress)
                   viewModel.onProgressChanged(platform, newProgress)
