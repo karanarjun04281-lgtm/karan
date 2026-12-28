@@ -382,8 +382,8 @@ private fun ReelPlayerPage(
           shape = RoundedCornerShape(6.dp),
         ) {
           Text(
-            text = record.platformId.uppercase(),
-            color = if (record.platformId == "sc") Color.Black else Color.White,
+            text = platformDisplayName(record.platformId),
+            color = if (record.platformId.equals("sc", ignoreCase = true)) Color.Black else Color.White,
             fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -418,7 +418,7 @@ private fun ReelPlayerPage(
       }
       Spacer(modifier = Modifier.height(8.dp))
       Text(
-        text = record.title.ifBlank { record.fileName },
+        text = cleanReelDisplayTitle(record.title, record.fileName, platformDisplayName(record.platformId)),
         color = Color.White,
         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
         maxLines = 2,

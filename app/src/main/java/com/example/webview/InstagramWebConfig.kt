@@ -512,11 +512,11 @@ object InstagramWebConfig {
             }
             syncPlaybackForCard(card, cards);
           } catch (e) {}
-        }, smooth ? 400 : 60);
+        }, smooth ? 260 : 50);
 
         pagerAnimTimer = setTimeout(function() {
           isPagerAnimating = false;
-        }, smooth ? 460 : 120);
+        }, smooth ? 300 : 100);
       }
 
       function scheduleSettleAlign() {
@@ -606,7 +606,7 @@ object InstagramWebConfig {
           touchState.lastY = t.clientY;
 
           if (!touchState.locked) {
-            if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+            if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
             if (Math.abs(dx) > Math.abs(dy) * 1.15) {
               touchState.rejected = true;
               return;
@@ -623,7 +623,7 @@ object InstagramWebConfig {
           if (e.cancelable) e.preventDefault();
           var maxDrag = touchState.slotH * 0.92;
           var clampedDy = Math.max(-maxDrag, Math.min(maxDrag, dy));
-          setContainerScrollTopInstant(touchState.feed.container, touchState.startScrollTop - clampedDy * 0.85);
+          setContainerScrollTopInstant(touchState.feed.container, touchState.startScrollTop - clampedDy);
         }, { passive: false, capture: true });
 
         function finishTouchSwipe() {
@@ -644,9 +644,9 @@ object InstagramWebConfig {
           if (!wasLocked || !feed || window.__gvBatchScrolling) return;
           var liveFeed = discoverReelsFeed() || feed;
           var targetIdx = startIdx;
-          if (dy < -36 || (dy < -16 && vel < -0.22)) {
+          if (dy < -18 || (dy < -10 && vel < -0.14)) {
             targetIdx = Math.min(liveFeed.cards.length - 1, startIdx + 1);
-          } else if (dy > 36 || (dy > 16 && vel > 0.22)) {
+          } else if (dy > 18 || (dy > 10 && vel > 0.14)) {
             targetIdx = Math.max(0, startIdx - 1);
           }
           snapToReelIndex(liveFeed.container, liveFeed.cards, targetIdx, true);
@@ -657,14 +657,14 @@ object InstagramWebConfig {
         // Mouse wheel 1-scroll = 1-Reel (emulator, desktop, trackpad)
         window.addEventListener('wheel', function(e) {
           if (window.__gvBatchScrolling || !isOnReelsRoute()) return;
-          if (Math.abs(e.deltaY || 0) < 8) return;
+          if (Math.abs(e.deltaY || 0) < 6) return;
           var feed = discoverReelsFeed();
           if (!feed || feed.cards.length < 2) return;
           if (isInsideInteractiveOverlay(e.target, feed.container)) return;
           if (e.cancelable) e.preventDefault();
           var now = Date.now();
           if (now < wheelGateUntil) return;
-          wheelGateUntil = now + 420;
+          wheelGateUntil = now + 280;
           applyReelsSnapLock();
           var curIdx = getActiveCardIndex(feed.container, feed.cards);
           var dir = e.deltaY > 0 ? 1 : -1;
@@ -699,7 +699,7 @@ object InstagramWebConfig {
           var dy = e.clientY - mouseState.startY;
           mouseState.lastY = e.clientY;
           if (!mouseState.locked) {
-            if (Math.abs(dy) < 12 || Math.abs(dx) > Math.abs(dy) * 1.2) return;
+            if (Math.abs(dy) < 8 || Math.abs(dx) > Math.abs(dy) * 1.2) return;
             mouseState.locked = true;
             if (mouseState.feed.container && mouseState.feed.container.classList) {
               mouseState.feed.container.classList.add('gv-reels-dragging');
@@ -707,7 +707,7 @@ object InstagramWebConfig {
           }
           var maxDrag = mouseState.slotH * 0.92;
           var clampedDy = Math.max(-maxDrag, Math.min(maxDrag, dy));
-          setContainerScrollTopInstant(mouseState.feed.container, mouseState.startScrollTop - clampedDy * 0.85);
+          setContainerScrollTopInstant(mouseState.feed.container, mouseState.startScrollTop - clampedDy);
         }, { passive: true, capture: true });
 
         function finishMouseDrag() {
@@ -727,9 +727,9 @@ object InstagramWebConfig {
           if (!wasLocked || !feed || window.__gvBatchScrolling) return;
           var liveFeed = discoverReelsFeed() || feed;
           var targetIdx = startIdx;
-          if (dy < -36 || (dy < -16 && vel < -0.22)) {
+          if (dy < -18 || (dy < -10 && vel < -0.14)) {
             targetIdx = Math.min(liveFeed.cards.length - 1, startIdx + 1);
-          } else if (dy > 36 || (dy > 16 && vel > 0.22)) {
+          } else if (dy > 18 || (dy > 10 && vel > 0.14)) {
             targetIdx = Math.max(0, startIdx - 1);
           }
           snapToReelIndex(liveFeed.container, liveFeed.cards, targetIdx, true);

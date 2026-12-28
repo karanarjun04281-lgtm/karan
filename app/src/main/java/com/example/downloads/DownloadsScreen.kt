@@ -159,11 +159,33 @@ fun DownloadsScreen(
             }
 
             Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = stringResource(R.string.downloads_title),
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-              )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = stringResource(R.string.downloads_title),
+                  color = Color.White,
+                  style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                  maxLines = 1,
+                )
+                Surface(
+                  color = AccentRed.copy(alpha = 0.16f),
+                  shape = RoundedCornerShape(6.dp),
+                  border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.65f)),
+                  modifier = Modifier.testTag("downloads_brand_badge"),
+                ) {
+                  Text(
+                    text = stringResource(R.string.app_name),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                  )
+                }
+              }
               Text(
                 text = "${downloads.size} items · Short Reel Format",
                 color = Color(0xFF9AA1B5),
@@ -595,19 +617,25 @@ private fun ReelThumbnailCard(
       )
     }
 
-    // Top row: Platform + Status badges + Delete
+    // Top row: Clear platform badge + Offline status + Delete
     Row(
       modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(6.dp),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp),
+      ) {
         Surface(color = platformColor, shape = RoundedCornerShape(5.dp)) {
           Text(
-            text = record.platformId.uppercase(),
-            color = if (record.platformId == "sc") Color.Black else Color.White,
-            fontSize = 9.sp,
+            text = platformDisplayName(record.platformId),
+            color = if (record.platformId.equals("sc", ignoreCase = true)) Color.Black else Color.White,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
           )
         }
@@ -633,12 +661,13 @@ private fun ReelThumbnailCard(
                 when (record.status) {
                   DownloadStatus.COMPLETED -> "OFFLINE"
                   DownloadStatus.RUNNING, DownloadStatus.PENDING -> "DL…"
-                  DownloadStatus.SAVED_LINK -> "REEL"
+                  DownloadStatus.SAVED_LINK -> "SAVED"
                   else -> record.format
                 },
               color = Color.White,
-              fontSize = 8.5.sp,
+              fontSize = 8.sp,
               fontWeight = FontWeight.Bold,
+              maxLines = 1,
             )
           }
         }
@@ -646,9 +675,9 @@ private fun ReelThumbnailCard(
 
       Box(
         modifier =
-          Modifier.size(24.dp)
+          Modifier.size(26.dp)
             .clip(CircleShape)
-            .background(Color(0x99000000))
+            .background(Color(0xB3000000))
             .clickable(onClick = onDelete),
         contentAlignment = Alignment.Center,
       ) {
@@ -656,21 +685,25 @@ private fun ReelThumbnailCard(
           imageVector = Icons.Rounded.DeleteOutline,
           contentDescription = "Delete",
           tint = Color(0xFFFFA5A5),
-          modifier = Modifier.size(14.dp),
+          modifier = Modifier.size(15.dp),
         )
       }
     }
 
-    // Bottom gradient + title
+    // Bottom dark scrim + clean sanitized title (prevents clashing with video text)
     Column(
       modifier =
         Modifier.fillMaxWidth()
           .align(Alignment.BottomCenter)
-          .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000))))
-          .padding(horizontal = 8.dp, vertical = 8.dp),
+          .background(
+            Brush.verticalGradient(
+              listOf(Color.Transparent, Color(0xD90B0D12), Color(0xF80B0D12))
+            )
+          )
+          .padding(start = 8.dp, end = 8.dp, top = 20.dp, bottom = 8.dp),
     ) {
       Text(
-        text = record.title.ifBlank { record.fileName },
+        text = cleanReelDisplayTitle(record.title, record.fileName, platformDisplayName(record.platformId)),
         color = Color.White,
         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 14.sp),
         maxLines = 2,
@@ -728,7 +761,7 @@ private fun DownloadRecordCard(
 
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = record.title.ifBlank { record.fileName },
+            text = cleanReelDisplayTitle(record.title, record.fileName, platformDisplayName(record.platformId)),
             color = Color.White,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
             maxLines = 1,
@@ -737,7 +770,7 @@ private fun DownloadRecordCard(
           Spacer(modifier = Modifier.height(3.dp))
           Text(
             text =
-              "${record.platformId.uppercase()} · ${record.qualityLabel} ${record.format} · ${formatSizeLine(record)}",
+              "${platformDisplayName(record.platformId)} · ${record.qualityLabel} ${record.format} · ${formatSizeLine(record)}",
             color = Color(0xFF9AA1B5),
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
@@ -855,4 +888,29 @@ private fun formatBytes(bytes: Long): String {
     val kb = bytes / 1024.0
     String.format(java.util.Locale.US, "%.0f KB", kb)
   }
+}
+
+internal fun platformDisplayName(platformId: String): String =
+  when (platformId.lowercase()) {
+    "ig", "instagram" -> "Instagram"
+    "fb", "facebook" -> "Facebook"
+    "yt", "youtube" -> "YouTube"
+    "sc", "snapchat" -> "Snapchat"
+    else -> platformId.uppercase().ifBlank { "Reel" }
+  }
+
+internal fun cleanReelDisplayTitle(rawTitle: String, fallbackFileName: String, platformName: String): String {
+  val base = rawTitle.ifBlank { fallbackFileName }.trim()
+  if (base.isBlank()) return "$platformName Reel"
+  var cleaned =
+    base
+      .replace(Regex("\\s*[•·]\\s*Follow(ing)?\\b", RegexOption.IGNORE_CASE), " ·")
+      .replace(Regex("\\bFollow(ing)?\\b", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("\\.{2,}\\s*more\\b", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("…\\s*more\\b", RegexOption.IGNORE_CASE), "")
+      .replace(Regex("(\\s+\\d+(?:\\.\\d+)?[KMBkmb]?){2,}\\s*$"), "")
+      .replace(Regex("\\s*[•·]\\s*[•·]+"), " ·")
+      .replace(Regex("\\s+"), " ")
+      .trim(' ', '·', '•', '-', '_')
+  return cleaned.ifBlank { "$platformName Reel" }
 }
