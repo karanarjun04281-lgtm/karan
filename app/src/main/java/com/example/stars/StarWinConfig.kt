@@ -4,7 +4,7 @@ import android.net.Uri
 import com.example.BuildConfig
 
 object StarWinConfig {
-  const val SITE_BASE_URL = "https://instavaltarena.netlify.app/"
+  const val SITE_BASE_URL = "https://arenainstagram.onrender.com/"
   const val REWARD_API_URL =
     "https://ais-dev-22f75icurczutgvqnbrdzb-836806406427.asia-southeast1.run.app/api/reels/reward"
   private const val PLACEHOLDER_API_KEY = "YOUR_STARWIN_API_KEY"
