@@ -143,7 +143,10 @@ object InstagramWebConfig {
             style.id = styleId;
             style.textContent = [
               'a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"], a[href*="onelink.me"], [aria-label*="Open app" i], [aria-label*="Open in app" i], [aria-label*="Open the app" i], [aria-label*="Use the app" i], [aria-label*="Get the app" i] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; opacity: 0 !important; pointer-events: none !important; }',
-              '.gv-reels-dark, .gv-reels-dark body { background-color: #000000 !important; }'
+              '.gv-reels-dark, .gv-reels-dark body { background-color: #000000 !important; overscroll-behavior-y: contain !important; }',
+              '.gv-reels-snap-host { scroll-snap-type: y mandatory !important; overscroll-behavior-y: contain !important; }',
+              '.gv-reels-snap-host.gv-animating { scroll-snap-type: none !important; }',
+              '.gv-reel-slot { scroll-snap-align: start !important; scroll-snap-stop: always !important; background-color: #000000 !important; }'
             ].join('\n');
             (document.head || document.documentElement).appendChild(style);
           }
@@ -225,9 +228,15 @@ object InstagramWebConfig {
 
       var lastHideScanAt = 0;
       var activeScrollingUntil = 0;
+      var cachedScroller = null;
+      var rafId = 0;
+      var isAnimating = false;
+      var wheelLockUntil = 0;
+      var alignTimer = null;
 
-      function markScrollBusy() {
-        activeScrollingUntil = Date.now() + 700;
+      function markScrollBusy(ms) {
+        var until = Date.now() + (ms || 1400);
+        if (until > activeScrollingUntil) activeScrollingUntil = until;
       }
 
       function isOnReelsRoute() {
@@ -235,39 +244,337 @@ object InstagramWebConfig {
         return p.indexOf('/reels') !== -1 || p.indexOf('/reel/') !== -1;
       }
 
-      // Keep Instagram's native website scrolling untouched; only ensure dark background and inline video playback.
-      function applyReelsDarkAndInline() {
-        try {
-          if (isOnReelsRoute()) {
-            if (!document.documentElement.classList.contains('gv-reels-dark')) {
-              document.documentElement.classList.add('gv-reels-dark');
+      function isDocEl(el) {
+        return !el || el === document.body || el === document.documentElement || el === document.scrollingElement;
+      }
+
+      function getScrollTop(sc) {
+        if (isDocEl(sc)) {
+          return window.pageYOffset || document.documentElement.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
+        }
+        return sc.scrollTop || 0;
+      }
+
+      function setScrollTopRaw(sc, top) {
+        var safe = top < 0 ? 0 : top;
+        if (isDocEl(sc)) {
+          window.scrollTo(0, safe);
+        } else {
+          sc.scrollTop = safe;
+        }
+      }
+
+      function getScroller(videos) {
+        if (cachedScroller && document.contains(cachedScroller) && !isDocEl(cachedScroller) && cachedScroller.scrollHeight > cachedScroller.clientHeight + 80) {
+          return cachedScroller;
+        }
+        var vh = window.innerHeight || 720;
+        if (videos && videos.length > 0) {
+          var el = videos[0].parentElement;
+          while (el && el !== document.body && el !== document.documentElement) {
+            var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+            var oy = cs ? cs.overflowY : '';
+            if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
+                el.scrollHeight > el.clientHeight + 80 && el.clientHeight >= vh * 0.5) {
+              cachedScroller = el;
+              return el;
             }
-          } else {
-            document.documentElement.classList.remove('gv-reels-dark');
-            return;
+            el = el.parentElement;
           }
-          var allVideos = document.querySelectorAll('video');
-          for (var j = 0; j < allVideos.length; j++) {
-            var vid = allVideos[j];
-            if (!vid.hasAttribute('playsinline')) {
-              vid.setAttribute('playsinline', '');
-              vid.setAttribute('webkit-playsinline', '');
+        }
+        cachedScroller = document.scrollingElement || document.documentElement || document.body;
+        return cachedScroller;
+      }
+
+      function getQualifyingVideos() {
+        var all = document.querySelectorAll('video');
+        var vw = window.innerWidth || 360;
+        var out = [];
+        for (var i = 0; i < all.length; i++) {
+          var v = all[i];
+          var r = v.getBoundingClientRect();
+          if (r.width >= Math.min(180, vw * 0.42) && r.height >= 120) {
+            out.push(v);
+          }
+        }
+        return out;
+      }
+
+      function getCards(sc, videos) {
+        var cards = [];
+        var seen = [];
+        for (var i = 0; i < videos.length; i++) {
+          var node = videos[i].parentElement || videos[i];
+          var best = node;
+          while (node && node !== sc && node !== document.body && node !== document.documentElement) {
+            if (node.querySelectorAll && node.querySelectorAll('video').length > 1) break;
+            best = node;
+            node = node.parentElement;
+          }
+          if (seen.indexOf(best) === -1) {
+            seen.push(best);
+            cards.push(best);
+          }
+        }
+        cards.sort(function(a, b) {
+          return a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+        });
+        return cards;
+      }
+
+      function getActiveIdx(sc, cards) {
+        var cTop = isDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
+        var cH = isDocEl(sc) ? (window.innerHeight || 720) : (sc.clientHeight || window.innerHeight || 720);
+        var cBot = cTop + cH;
+        var bestIdx = 0;
+        var bestOv = -1;
+        for (var i = 0; i < cards.length; i++) {
+          var r = cards[i].getBoundingClientRect();
+          var ov = Math.min(r.bottom, cBot) - Math.max(r.top, cTop);
+          if (ov > bestOv) { bestOv = ov; bestIdx = i; }
+        }
+        return bestIdx;
+      }
+
+      function playOnlyCard(targetCard, cards) {
+        try {
+          for (var i = 0; i < cards.length; i++) {
+            var vids = cards[i].querySelectorAll ? cards[i].querySelectorAll('video') : [];
+            for (var j = 0; j < vids.length; j++) {
+              var v = vids[j];
+              if (cards[i] === targetCard) {
+                if (v.paused && typeof v.play === 'function') {
+                  var p = v.play();
+                  if (p && typeof p.catch === 'function') p.catch(function() {});
+                }
+              } else {
+                if (!v.paused && typeof v.pause === 'function') v.pause();
+              }
             }
           }
         } catch (e) {}
       }
 
+      function applyVideoQualityAndLock() {
+        try {
+          if (!isOnReelsRoute()) {
+            document.documentElement.classList.remove('gv-reels-dark');
+            if (cachedScroller && cachedScroller.classList) {
+              cachedScroller.classList.remove('gv-reels-snap-host');
+            }
+            return;
+          }
+          if (!document.documentElement.classList.contains('gv-reels-dark')) {
+            document.documentElement.classList.add('gv-reels-dark');
+          }
+          var videos = getQualifyingVideos();
+          for (var i = 0; i < videos.length; i++) {
+            var vid = videos[i];
+            if (!vid.hasAttribute('playsinline')) {
+              vid.setAttribute('playsinline', '');
+              vid.setAttribute('webkit-playsinline', '');
+            }
+            // Crisp full-screen HD framing for vertical Reels without cropping landscape videos
+            if (vid.videoWidth > 0 && vid.videoHeight > 0 && vid.videoHeight >= vid.videoWidth * 1.25) {
+              if (vid.style.objectFit !== 'cover') {
+                vid.style.setProperty('object-fit', 'cover', 'important');
+              }
+            }
+          }
+          if (videos.length === 0) return;
+          var sc = getScroller(videos);
+          if (sc && sc.classList && !sc.classList.contains('gv-reels-snap-host')) {
+            sc.classList.add('gv-reels-snap-host');
+          }
+          var cards = getCards(sc, videos);
+          var cH = isDocEl(sc) ? (window.innerHeight || 720) : (sc.clientHeight || window.innerHeight || 720);
+          var slotH = Math.max(360, Math.round(cH));
+          for (var k = 0; k < cards.length; k++) {
+            var card = cards[k];
+            if (!card.classList.contains('gv-reel-slot')) {
+              card.classList.add('gv-reel-slot');
+            }
+            var h = card.getBoundingClientRect().height;
+            if (h > 80 && h < slotH * 0.88 && card.dataset.gvSlotH !== String(slotH)) {
+              card.style.setProperty('min-height', slotH + 'px', 'important');
+              card.dataset.gvSlotH = String(slotH);
+            }
+          }
+        } catch (e) {}
+      }
+
+      // Ultra-snappy 220ms easeOutCubic RAF snap (feels crisp like native ViewPager2!)
+      function fastSnapToCard(sc, cards, idx) {
+        if (!sc || !cards || cards.length === 0) return;
+        var targetIdx = Math.max(0, Math.min(cards.length - 1, idx));
+        var card = cards[targetIdx];
+        var cTop = isDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
+        var startY = getScrollTop(sc);
+        var targetY = Math.max(0, Math.round(startY + (card.getBoundingClientRect().top - cTop)));
+        var dist = targetY - startY;
+
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        markScrollBusy(1500);
+        playOnlyCard(card, cards);
+
+        if (Math.abs(dist) < 4) {
+          setScrollTopRaw(sc, targetY);
+          isAnimating = false;
+          return;
+        }
+
+        isAnimating = true;
+        if (sc.classList) sc.classList.add('gv-animating');
+        var startTs = (window.performance && performance.now) ? performance.now() : Date.now();
+        var duration = 220;
+
+        function step(nowTs) {
+          var t = Math.min(1, ((nowTs || Date.now()) - startTs) / duration);
+          var eased = 1 - Math.pow(1 - t, 3);
+          setScrollTopRaw(sc, startY + dist * eased);
+          if (t < 1) {
+            rafId = requestAnimationFrame(step);
+          } else {
+            rafId = 0;
+            // Exact pixel lock to top of target card
+            var finalY = document.contains(card)
+              ? Math.max(0, Math.round(getScrollTop(sc) + (card.getBoundingClientRect().top - cTop)))
+              : targetY;
+            setScrollTopRaw(sc, finalY);
+            if (sc.classList) sc.classList.remove('gv-animating');
+            isAnimating = false;
+            playOnlyCard(card, cards);
+          }
+        }
+        rafId = requestAnimationFrame(step);
+      }
+
+      function isOverlayTarget(target, sc) {
+        if (!target || !target.closest) return false;
+        if (target.closest('[role="dialog"], [aria-modal="true"], input, textarea, select, [contenteditable="true"]')) {
+          return true;
+        }
+        var el = target;
+        while (el && el !== sc && el !== document.body && el !== document.documentElement) {
+          var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+          if (cs && (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 24) {
+            return true;
+          }
+          el = el.parentElement;
+        }
+        return false;
+      }
+
       if (!window.__gvPerfScrollHook) {
         window.__gvPerfScrollHook = true;
-        window.addEventListener('touchmove', markScrollBusy, { passive: true, capture: true });
-        window.addEventListener('scroll', markScrollBusy, { passive: true, capture: true });
+        var g = { active: false, vertical: false, rejected: false, sx: 0, sy: 0, ly: 0, st: 0 };
+
+        window.addEventListener('touchstart', function(e) {
+          g.active = false; g.vertical = false; g.rejected = false;
+          if (window.__gvBatchScrolling || !isOnReelsRoute()) return;
+          if (!e.touches || e.touches.length !== 1) return;
+          if (isOverlayTarget(e.target, cachedScroller)) return;
+          var t = e.touches[0];
+          g.active = true;
+          g.sx = t.clientX;
+          g.sy = t.clientY;
+          g.ly = t.clientY;
+          g.st = Date.now();
+          markScrollBusy(1500);
+        }, { passive: true, capture: true });
+
+        // Zero DOM layout reads in touchmove = buttery smooth 60fps+ response!
+        window.addEventListener('touchmove', function(e) {
+          markScrollBusy(1500);
+          if (!g.active || g.rejected || window.__gvBatchScrolling) return;
+          if (!e.touches || e.touches.length !== 1) return;
+          var t = e.touches[0];
+          var dx = t.clientX - g.sx;
+          var dy = t.clientY - g.sy;
+          g.ly = t.clientY;
+          if (!g.vertical) {
+            if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+            if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+              g.rejected = true;
+              return;
+            }
+            g.vertical = true;
+          }
+          // Block WebView's sluggish/runaway ballistic fling so touchend executes a crisp instant lock!
+          if (e.cancelable) e.preventDefault();
+        }, { passive: false, capture: true });
+
+        function endGesture() {
+          if (!g.active) return;
+          var wasVertical = g.vertical;
+          var dy = g.ly - g.sy;
+          var elapsed = Math.max(1, Date.now() - g.st);
+          var vel = dy / elapsed;
+          g.active = false; g.vertical = false; g.rejected = false;
+          if (!wasVertical || window.__gvBatchScrolling || !isOnReelsRoute()) return;
+
+          var videos = getQualifyingVideos();
+          if (videos.length === 0) return;
+          var sc = getScroller(videos);
+          var cards = getCards(sc, videos);
+          if (cards.length < 2) return;
+          var curIdx = getActiveIdx(sc, cards);
+          var nextIdx = curIdx;
+          if (dy < -20 || (dy < -10 && vel < -0.14)) {
+            nextIdx = Math.min(cards.length - 1, curIdx + 1);
+          } else if (dy > 20 || (dy > 10 && vel > 0.14)) {
+            nextIdx = Math.max(0, curIdx - 1);
+          }
+          fastSnapToCard(sc, cards, nextIdx);
+        }
+        window.addEventListener('touchend', endGesture, { passive: true, capture: true });
+        window.addEventListener('touchcancel', endGesture, { passive: true, capture: true });
+
+        window.addEventListener('wheel', function(e) {
+          if (window.__gvBatchScrolling || !isOnReelsRoute()) return;
+          if (Math.abs(e.deltaY || 0) < 6) return;
+          var videos = getQualifyingVideos();
+          if (videos.length === 0) return;
+          var sc = getScroller(videos);
+          if (isOverlayTarget(e.target, sc)) return;
+          var cards = getCards(sc, videos);
+          if (cards.length < 2) return;
+          if (e.cancelable) e.preventDefault();
+          var now = Date.now();
+          if (now < wheelLockUntil) return;
+          wheelLockUntil = now + 260;
+          var curIdx = getActiveIdx(sc, cards);
+          fastSnapToCard(sc, cards, curIdx + (e.deltaY > 0 ? 1 : -1));
+        }, { passive: false, capture: true });
+
+        window.addEventListener('scroll', function() {
+          markScrollBusy(1200);
+          if (window.__gvBatchScrolling || isAnimating || g.active || !isOnReelsRoute()) return;
+          if (alignTimer) clearTimeout(alignTimer);
+          alignTimer = setTimeout(function() {
+            if (window.__gvBatchScrolling || isAnimating || g.active || !isOnReelsRoute()) return;
+            var videos = getQualifyingVideos();
+            if (videos.length < 2) return;
+            var sc = getScroller(videos);
+            var cards = getCards(sc, videos);
+            if (cards.length < 2) return;
+            var idx = getActiveIdx(sc, cards);
+            var cTop = isDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
+            if (Math.abs(cards[idx].getBoundingClientRect().top - cTop) > 12) {
+              fastSnapToCard(sc, cards, idx);
+            }
+          }, 180);
+        }, { passive: true, capture: true });
       }
 
       window.__gramViewHideAppPrompts = function() {
         try {
-          applyReelsDarkAndInline();
+          applyVideoQualityAndLock();
           var now = Date.now();
-          if (now < activeScrollingUntil || now - lastHideScanAt < 1000) return;
+          if (now < activeScrollingUntil || now - lastHideScanAt < 1200) return;
           lastHideScanAt = now;
 
           var storeLinks = document.querySelectorAll('a[href^="intent:"], a[href^="instagram:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="instagram.onelink.me"], a[href*="onelink.me"]');

@@ -1,6 +1,9 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -8,8 +11,11 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -43,6 +49,7 @@ import com.example.downloads.CapturedReelItem
 import com.example.downloads.DownloadQualitySheet
 import com.example.downloads.DownloadsScreen
 import com.example.downloads.MediaLinkResolver
+import com.example.downloads.MediaSniffer
 import com.example.downloads.SavedReelsPlayerScreen
 import com.example.share.ApkShareHelper
 import com.example.share.ShareApkSheet
@@ -118,6 +125,20 @@ private const val EXTRACT_ACTIVE_VIDEO_JS =
         if (src && src.indexOf('http') === 0 && src.indexOf('googlevideo.com') === -1 && area >= bestArea) {
           bestArea = area;
           best = src;
+        }
+      }
+      if (!best && window.performance && window.performance.getEntriesByType) {
+        var entries = window.performance.getEntriesByType('resource') || [];
+        for (var p = entries.length - 1; p >= 0; p--) {
+          var n = (entries[p] && entries[p].name) || '';
+          var nl = n.toLowerCase();
+          if (nl.indexOf('http') !== 0 || nl.indexOf('googlevideo.com') !== -1) continue;
+          if (nl.indexOf('heaac') !== -1 || nl.indexOf('audio_only') !== -1 || nl.indexOf('.m4a') !== -1 || nl.indexOf('.mp3') !== -1) continue;
+          if (nl.indexOf('.jpg') !== -1 || nl.indexOf('.jpeg') !== -1 || nl.indexOf('.png') !== -1 || nl.indexOf('.webp') !== -1) continue;
+          if (nl.indexOf('.mp4') !== -1 && (nl.indexOf('cdninstagram.com') !== -1 || nl.indexOf('fbcdn.net/v/') !== -1 || nl.indexOf('fbcdn.net/o1/v/') !== -1 || nl.indexOf('sc-cdn.net/') !== -1)) {
+            best = n.replace(/([?&])(bytestart|byteend)=[^&]*/gi, '').replace(/[?&]$/, '').replace(/\?&/, '?');
+            break;
+          }
         }
       }
       return JSON.stringify({
@@ -205,6 +226,59 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
           });
         }
 
+        function cleanMp4Url(raw) {
+          if (!raw || raw.indexOf('http') !== 0) return '';
+          var l = raw.toLowerCase();
+          if (l.indexOf('googlevideo.com') !== -1) return '';
+          if (l.indexOf('heaac') !== -1 || l.indexOf('audio_only') !== -1 || l.indexOf('.m4a') !== -1 || l.indexOf('.mp3') !== -1 || l.indexOf('/audio/') !== -1) return '';
+          if (l.indexOf('.jpg') !== -1 || l.indexOf('.jpeg') !== -1 || l.indexOf('.png') !== -1 || l.indexOf('.webp') !== -1 || l.indexOf('.m3u8') !== -1 || l.indexOf('.mpd') !== -1) return '';
+          return raw.replace(/([?&])(bytestart|byteend)=[^&]*/gi, '').replace(/[?&]+$/, '').replace(/\?&/, '?');
+        }
+
+        function collectPerfVideos() {
+          var list = [];
+          var seenP = Object.create(null);
+          try {
+            if (!window.performance || !window.performance.getEntriesByType) return list;
+            var entries = window.performance.getEntriesByType('resource') || [];
+            for (var p = entries.length - 1; p >= 0; p--) {
+              var n = (entries[p] && entries[p].name) || '';
+              var nl = n.toLowerCase();
+              if (nl.indexOf('.mp4') === -1 && nl.indexOf('/v/t') === -1) continue;
+              if (nl.indexOf('cdninstagram.com') === -1 && nl.indexOf('fbcdn.net/v/') === -1 && nl.indexOf('fbcdn.net/o1/v/') === -1 && nl.indexOf('sc-cdn.net/') === -1) continue;
+              var c = cleanMp4Url(n);
+              if (c && !seenP[c]) {
+                seenP[c] = true;
+                list.push(c);
+                if (list.length >= 10) break;
+              }
+            }
+          } catch (e) {}
+          return list;
+        }
+
+        function extractScriptMp4() {
+          try {
+            var scripts = document.querySelectorAll('script');
+            for (var s = 0; s < scripts.length; s++) {
+              var txt = scripts[s].textContent || '';
+              if (txt.length < 40 || txt.length > 500000) continue;
+              if (txt.indexOf('video_versions') === -1 && txt.indexOf('playable_url') === -1 && txt.indexOf('browser_native_hd_url') === -1) continue;
+              var m = txt.match(/"(?:url|browser_native_hd_url|browser_native_sd_url|playable_url_quality_hd|playable_url)"\s*:\s*"(https:[^"]+?\.mp4[^"]*)"/i);
+              if (m && m[1]) {
+                var unescaped = m[1].replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/\\u0025/gi, '%').replace(/\\u003d/gi, '=');
+                var cleaned = cleanMp4Url(unescaped);
+                if (cleaned) return cleaned;
+              }
+            }
+          } catch (e) {}
+          return '';
+        }
+
+        var perfVideos = collectPerfVideos();
+        var perfCursor = 0;
+        var scriptMp4 = perfVideos.length === 0 ? extractScriptMp4() : '';
+
         // 1. Collect all <video> elements in DOM AND Shadow DOM (crucial for Snapchat Spotlight & Shorts!)
         var videos = [];
         collectDeep(document, 'video', videos);
@@ -215,12 +289,21 @@ private fun buildAutoCollectReelsJs(autoAdvance: Boolean): String {
         for (var i = 0; i < videos.length; i++) {
           var v = videos[i];
           var rect = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
+          var isVisible = false;
           if (rect) {
             var ov = Math.min(rect.bottom, vh) - Math.max(rect.top, 0);
+            isVisible = ov > vh * 0.25;
             if (ov > bestOverlap) { bestOverlap = ov; activeVideo = v; }
           }
           var srcEl = v.querySelector && v.querySelector('source[src^="http"]');
-          var src = v.currentSrc || v.src || (srcEl ? srcEl.src : '');
+          var rawSrc = v.currentSrc || v.src || (srcEl ? srcEl.src : '');
+          var src = cleanMp4Url(rawSrc);
+          if (!src && isVisible && perfCursor < perfVideos.length) {
+            src = perfVideos[perfCursor++];
+          } else if (!src && isVisible && scriptMp4) {
+            src = scriptMp4;
+            scriptMp4 = '';
+          }
           var poster = v.poster || '';
           var holder = v.parentElement;
           var link = isReelPermalink(pageUrl) ? pageUrl : '';
@@ -419,6 +502,7 @@ fun GramViewApp(
   viewModel: GramViewViewModel = viewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val upgradingRecordIds by viewModel.upgradingRecordIds.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val keyboardController = LocalSoftwareKeyboardController.current
@@ -427,6 +511,11 @@ fun GramViewApp(
   var reelBarWebViewRef by remember { mutableStateOf<WebView?>(null) }
   var showShareSheet by remember { mutableStateOf(false) }
   var lastBackPressMs by remember { mutableLongStateOf(0L) }
+  val legacyStoragePermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+      // Start batch download whether granted or denied (app-private offline Reels always work!)
+      viewModel.onStartOrCancelBatchDownload()
+    }
 
   LaunchedEffect(Unit) {
     delay(2500L)
@@ -629,7 +718,23 @@ fun GramViewApp(
           onStartOrCancelBatchDownload = {
             focusManager.clearFocus()
             keyboardController?.hide()
-            viewModel.onStartOrCancelBatchDownload()
+            val cur = viewModel.uiState.value
+            val startingNew =
+              cur.batchTargetCount <= 0 &&
+                cur.batchLoginWallPlatform == null &&
+                !cur.batchCompletedHold
+            val needsLegacyStorage =
+              startingNew &&
+                Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                ContextCompat.checkSelfPermission(
+                  context,
+                  Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ) != PackageManager.PERMISSION_GRANTED
+            if (needsLegacyStorage) {
+              legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+              viewModel.onStartOrCancelBatchDownload()
+            }
           },
           onSelectPlatform = viewModel::onSelectPlatform,
           onOpenDownloads = viewModel::onOpenDownloads,
@@ -691,7 +796,9 @@ fun GramViewApp(
                   .getOrNull()
               val pageUrl = cleaned?.optString("pageUrl").orEmpty().ifBlank { uiState.currentUrl }
               val title = cleaned?.optString("title").orEmpty().ifBlank { null }
-              val videoUrl = cleaned?.optString("videoUrl").orEmpty().ifBlank { null }
+              val extractedVideo = cleaned?.optString("videoUrl").orEmpty().ifBlank { null }
+              val videoUrl =
+                extractedVideo ?: MediaSniffer.getRecentVideos(uiState.activePlatform, limit = 3).firstOrNull()
               viewModel.onResolveMediaLink(
                 rawUrl = pageUrl,
                 activeWebViewVideoUrl = videoUrl,
@@ -720,6 +827,8 @@ fun GramViewApp(
         onOpenInPlatformTab = viewModel::onOpenRecordInPlatformTab,
         onShare = viewModel::onShareDownloadRecord,
         onDelete = viewModel::onDeleteDownloadRecord,
+        upgradingRecordIds = upgradingRecordIds,
+        onDownloadOffline = viewModel::onDownloadOfflineForSavedReel,
         modifier = Modifier.fillMaxSize(),
       )
     }

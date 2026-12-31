@@ -30,15 +30,18 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +79,8 @@ fun SavedReelsPlayerScreen(
   onOpenInPlatformTab: (DownloadRecord) -> Unit,
   onShare: (DownloadRecord) -> Unit,
   onDelete: (DownloadRecord) -> Unit,
+  upgradingRecordIds: Set<Long> = emptySet(),
+  onDownloadOffline: (DownloadRecord) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
@@ -121,7 +126,9 @@ fun SavedReelsPlayerScreen(
         localUri = localUri,
         isActive = isCurrentPage,
         isMuted = isMuted,
+        isUpgradingOffline = record.systemId in upgradingRecordIds,
         onToggleMute = { isMuted = !isMuted },
+        onDownloadOffline = { onDownloadOffline(record) },
         onOpenInPlatformTab = { onOpenInPlatformTab(record) },
         onShare = { onShare(record) },
         onDelete = { onDelete(record) },
@@ -177,7 +184,9 @@ private fun ReelPlayerPage(
   localUri: Uri?,
   isActive: Boolean,
   isMuted: Boolean,
+  isUpgradingOffline: Boolean,
   onToggleMute: () -> Unit,
+  onDownloadOffline: () -> Unit,
   onOpenInPlatformTab: () -> Unit,
   onShare: () -> Unit,
   onDelete: () -> Unit,
@@ -337,30 +346,63 @@ private fun ReelPlayerPage(
         Spacer(modifier = Modifier.height(14.dp))
         Text(
           text =
-            when (record.status) {
-              DownloadStatus.RUNNING, DownloadStatus.PENDING -> "Downloading offline…"
-              DownloadStatus.FAILED -> "Download failed — tap below to open"
-              else -> "Saved Short Reel"
+            when {
+              isUpgradingOffline -> "Downloading offline…"
+              record.status == DownloadStatus.RUNNING || record.status == DownloadStatus.PENDING ->
+                "Downloading offline…"
+              record.status == DownloadStatus.FAILED ->
+                "Download failed — retry below"
+              else -> "Saved Reel — tap below to download offline"
             },
           color = Color.White,
           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        Button(
+        Spacer(modifier = Modifier.height(14.dp))
+        if (!record.platformId.equals("yt", ignoreCase = true)) {
+          Button(
+            onClick = onDownloadOffline,
+            enabled = !isUpgradingOffline,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F8A5A)),
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.testTag("reel_player_download_offline"),
+          ) {
+            if (isUpgradingOffline) {
+              CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(16.dp),
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = if (isUpgradingOffline) "Downloading…" else "Download Offline",
+              fontWeight = FontWeight.Bold,
+            )
+          }
+          Spacer(modifier = Modifier.height(10.dp))
+        }
+        OutlinedButton(
           onClick = onOpenInPlatformTab,
-          colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE64545)),
           shape = RoundedCornerShape(50),
           modifier = Modifier.testTag("reel_player_open_in_tab"),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
             contentDescription = null,
+            tint = Color.White,
             modifier = Modifier.size(16.dp),
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = "Play in ${record.platformId.uppercase()}",
-            fontWeight = FontWeight.Bold,
+            text = "Open in ${platformDisplayName(record.platformId)}",
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
           )
         }
       }

@@ -219,8 +219,8 @@ object SocialPlatformConfig {
             "[data-yt-open-in-app], [aria-label=\"Open app\"], [aria-label=\"Get YouTube\"]"
         SocialPlatform.SNAPCHAT ->
           "a[href^=\"snapchat:\"], a[href*=\"snapchat.onelink.me\"], " +
-            "[class*=\"AppBanner\"], [class*=\"DownloadBanner\"], [class*=\"GetApp\"], " +
-            "[data-testid*=\"download\"], [data-testid*=\"app-banner\"]"
+            "[class*=\"AppBanner\"], [class*=\"DownloadBanner\"], [class*=\"GetAppBanner\"], " +
+            "[data-testid*=\"download-app\"], [data-testid*=\"app-banner\"], [data-testid*=\"get-app\"]"
         SocialPlatform.INSTAGRAM -> ""
       }
 

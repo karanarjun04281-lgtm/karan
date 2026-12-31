@@ -1,6 +1,7 @@
 package com.example.downloads
 
 import android.net.Uri
+import android.webkit.CookieManager
 import com.example.webview.InstagramWebConfig
 import com.example.webview.SocialPlatform
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,10 @@ object MediaLinkResolver {
       path.endsWith(".png") ||
       path.endsWith(".webp") ||
       url.contains("fbcdn.net/v/") ||
-      url.contains("cdninstagram.com/v/")
+      url.contains("fbcdn.net/o1/v/") ||
+      url.contains("cdninstagram.com/v/") ||
+      url.contains("cdninstagram.com/o1/v/") ||
+      (url.contains("sc-cdn.net/") && (path.contains(".mp4") || url.contains(".mp4")))
   }
 
   suspend fun resolve(
@@ -115,24 +119,40 @@ object MediaLinkResolver {
           }
         }
       } else {
-        // 4. Inspect OpenGraph metadata for title, thumbnail, and any direct og:video stream
+        // 4. Inspect page HTML using WebView session cookies & Referer so logged-in reels resolve real MP4 URLs
         runCatching {
-          val req =
+          val cookie = runCatching { CookieManager.getInstance().getCookie(cleanUrl) }.getOrNull()
+          val referer =
+            when (platform) {
+              SocialPlatform.INSTAGRAM -> "https://www.instagram.com/"
+              SocialPlatform.FACEBOOK -> "https://m.facebook.com/"
+              SocialPlatform.SNAPCHAT -> "https://www.snapchat.com/"
+              else -> null
+            }
+          val reqBuilder =
             Request.Builder()
               .url(cleanUrl)
               .header("User-Agent", InstagramWebConfig.MOBILE_CHROME_USER_AGENT)
-              .build()
-          client.newCall(req).execute().use { resp ->
+              .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+          if (!cookie.isNullOrBlank()) {
+            reqBuilder.header("Cookie", cookie)
+          }
+          if (referer != null) {
+            reqBuilder.header("Referer", referer)
+          }
+          client.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.isSuccessful) {
-              val html = resp.body?.string().orEmpty().take(120_000)
+              val html = resp.body?.string().orEmpty().take(350_000)
               extractMeta(html, "og:title")?.let { title = decodeHtml(it) }
               extractMeta(html, "og:image")?.let { thumbnail = decodeHtml(it) }
               val candidateVideo =
                 extractMeta(html, "og:video:secure_url")
                   ?: extractMeta(html, "og:video")
                   ?: extractEmbeddedMp4Url(html)
-              if (candidateVideo != null && isDirectMediaUrl(decodeHtml(candidateVideo))) {
-                ogVideo = decodeHtml(candidateVideo)
+              val normalized =
+                candidateVideo?.let { MediaSniffer.normalizeCandidateVideoUrl(decodeHtml(it)) }
+              if (normalized != null) {
+                ogVideo = normalized
               }
             }
           }
@@ -173,8 +193,12 @@ object MediaLinkResolver {
   private fun extractEmbeddedMp4Url(html: String): String? {
     val patterns =
       listOf(
-        Regex("\"(?:playable_url_quality_hd|playable_url|video_url)\"\\s*:\\s*\"(https?[^\"]+)\""),
+        // Instagram mobile web JSON video_versions array (picks first/highest resolution entry)
+        Regex("\"video_versions\"\\s*:\\s*\\[\\s*\\{[^}]*?\"url\"\\s*:\\s*\"(https?[^\"]+)\""),
+        Regex("\"(?:playable_url_quality_hd|playable_url|video_url|browser_native_hd_url|browser_native_sd_url)\"\\s*:\\s*\"(https?[^\"]+)\""),
         Regex("\"contentUrl\"\\s*:\\s*\"(https?[^\"]+\\.mp4[^\"]*)\""),
+        Regex("\"(https?:\\\\/\\\\/[^\"]*(?:cdninstagram\\.com|fbcdn\\.net|sc-cdn\\.net)[^\"]*\\.mp4[^\"]*)\""),
+        Regex("\"(https?://[^\"]*(?:cdninstagram\\.com|fbcdn\\.net|sc-cdn\\.net)[^\"]*\\.mp4[^\"]*)\""),
       )
     for (pattern in patterns) {
       val match = pattern.find(html)?.groupValues?.getOrNull(1) ?: continue
@@ -183,14 +207,13 @@ object MediaLinkResolver {
           .replace("\\/", "/")
           .replace("\\u0026", "&")
           .replace("\\u0025", "%")
+          .replace("\\u003d", "=")
+          .replace("\\u003D", "=")
           .replace("\\\"", "\"")
           .trim()
-      if (
-        (unescaped.startsWith("https://") || unescaped.startsWith("http://")) &&
-          !unescaped.contains("googlevideo.com") &&
-          isDirectMediaUrl(unescaped)
-      ) {
-        return unescaped
+      val normalized = MediaSniffer.normalizeCandidateVideoUrl(unescaped)
+      if (normalized != null) {
+        return normalized
       }
     }
     return null

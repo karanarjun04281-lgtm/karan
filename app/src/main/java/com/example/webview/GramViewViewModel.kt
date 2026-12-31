@@ -10,10 +10,14 @@ import com.example.downloads.DownloadRecord
 import com.example.downloads.DownloadRepository
 import com.example.downloads.MediaCategory
 import com.example.downloads.MediaLinkResolver
+import com.example.downloads.MediaSniffer
 import com.example.downloads.QualityOption
+import com.example.downloads.ReelMovieMerger
 import com.example.downloads.ResolvedMediaShare
+import com.example.downloads.platformDisplayName
 import com.example.stars.StarWinConfig
 import com.example.stars.StarWinRewardClient
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,6 +45,9 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     )
   val uiState: StateFlow<GramViewUiState> = _uiState.asStateFlow()
 
+  private val _upgradingRecordIds = MutableStateFlow<Set<Long>>(emptySet())
+  val upgradingRecordIds: StateFlow<Set<Long>> = _upgradingRecordIds.asStateFlow()
+
   private val _reelTickEvents = MutableSharedFlow<ReelWatchTickEvent>(extraBufferCapacity = 8)
   val reelTickEvents: SharedFlow<ReelWatchTickEvent> = _reelTickEvents.asSharedFlow()
 
@@ -53,6 +60,9 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
   private var lastBatchEndedAtMs = 0L
   private var pulseJob: Job? = null
   private var resolveJob: Job? = null
+  private val batchClipFiles = mutableListOf<File>()
+  private val batchUsedVideoUrls = mutableSetOf<String>()
+  private val batchProcessedKeys = mutableSetOf<String>()
 
   fun onTogglePlatformBar() {
     _uiState.update { it.copy(isPlatformBarExpanded = !it.isPlatformBarExpanded) }
@@ -66,6 +76,9 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     val state = _uiState.value
     if (state.batchTargetCount > 0 || state.batchLoginWallPlatform != null || state.batchCompletedHold) {
       lastBatchEndedAtMs = System.currentTimeMillis()
+      batchClipFiles.clear()
+      batchUsedVideoUrls.clear()
+      batchProcessedKeys.clear()
       _uiState.update {
         it.copy(
           batchTargetCount = 0,
@@ -84,6 +97,9 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     val parsed = state.batchQuantityText.toIntOrNull() ?: 5
     val target = parsed.coerceIn(1, 50)
     val platform = state.activePlatform
+    batchClipFiles.clear()
+    batchUsedVideoUrls.clear()
+    batchProcessedKeys.clear()
     _uiState.update {
       it.copy(
         batchQuantityText = target.toString(),
@@ -103,7 +119,19 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun onBatchReelsCaptured(
+  private fun isGenericFeedUrl(rawUrl: String): Boolean {
+    val lower = rawUrl.lowercase().substringBefore('?').substringBefore('#').trimEnd('/')
+    return lower.endsWith("/reels") ||
+      lower.endsWith("/reel") ||
+      lower.endsWith("/shorts") ||
+      lower.endsWith("/spotlight") ||
+      lower.endsWith("instagram.com") ||
+      lower.endsWith("facebook.com") ||
+      lower.endsWith("snapchat.com") ||
+      lower.endsWith("youtube.com")
+  }
+
+  suspend fun onBatchReelsCaptured(
     platform: SocialPlatform,
     items: List<CapturedReelItem>,
     isFinalAttempt: Boolean = false,
@@ -116,36 +144,140 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     var remaining = (targetTotal - state.batchCapturedCount).coerceAtLeast(0)
     var newlyCaptured = 0
 
+    val recentSniffed =
+      if (platform != SocialPlatform.YOUTUBE) {
+        MediaSniffer.getRecentVideos(platform, limit = 16)
+      } else {
+        emptyList()
+      }
+
     for (item in items) {
       if (remaining <= 0) break
-      val directVideo =
-        item.videoUrl?.takeIf {
-          (it.startsWith("http://") || it.startsWith("https://")) && !it.contains("googlevideo.com")
+      val curState = _uiState.value
+      if (curState.batchTargetCount <= 0 || curState.batchPlatform != platform) return newlyCaptured
+
+      val directVideo = MediaSniffer.normalizeCandidateVideoUrl(item.videoUrl)
+      val hasPermalink = item.pageUrl.isNotBlank() && !isGenericFeedUrl(item.pageUrl)
+      val dedupeKey =
+        when {
+          hasPermalink -> item.pageUrl
+          directVideo != null -> directVideo
+          else -> ""
         }
-      val keyToCheck = directVideo ?: item.pageUrl
-      if (keyToCheck.isBlank() || downloadRepo.hasSourceUrl(keyToCheck)) continue
+      if (dedupeKey.isNotBlank()) {
+        if (dedupeKey in batchProcessedKeys || downloadRepo.hasSourceUrl(dedupeKey)) continue
+        batchProcessedKeys.add(dedupeKey)
+      }
+
+      val cleanTitle =
+        item.title
+          .replace(Regex("(?i)\\b(follow|like|comment|share|more|original audio)\\b"), " ")
+          .replace(Regex("\\s+"), " ")
+          .trim()
+          .take(72)
+          .ifBlank { "${platform.label} Reel" }
 
       var capturedThis = false
-      if (directVideo != null) {
-        val enqueuedId =
-          downloadRepo.enqueueRealDownload(
-            url = directVideo,
-            title = item.title.ifBlank { "${platform.label} Reel" },
-            platformId = platform.id,
-            qualityLabel = "Reel",
-            format = "MP4",
-            category = MediaCategory.VIDEO,
-            userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
-            isReel = true,
-            thumbnailUrl = item.thumbnailUrl,
-            showToast = false,
+
+      if (platform != SocialPlatform.YOUTUBE) {
+        // Candidate order:
+        // 1. Direct HTTP MP4 URL observed in <video> or performance resource timing
+        // 2. Cookie-authenticated permalink resolver (extracts Instagram video_versions / FB / Snapchat MP4)
+        // 3. Freshest unmatched passive sniffed MP4 URL from WebViewClient.shouldInterceptRequest
+        val candidates = mutableListOf<String>()
+        if (directVideo != null && directVideo !in batchUsedVideoUrls) {
+          candidates.add(directVideo)
+        }
+
+        var resolvedThumb = item.thumbnailUrl
+        var resolvedTitle = cleanTitle
+        var triedResolver = false
+
+        suspend fun resolvePermalinkCandidate(): String? {
+          if (triedResolver || !hasPermalink) return null
+          triedResolver = true
+          onBatchStatusUpdate(
+            "Fetching HD ${platform.label} reel (${state.batchCapturedCount + newlyCaptured + 1} / $targetTotal)…"
           )
-        if (enqueuedId != null) {
+          val resolved =
+            MediaLinkResolver.resolve(
+              rawUrl = item.pageUrl,
+              activeWebViewVideoUrl = directVideo,
+              activeWebViewTitle = cleanTitle,
+            )
+          if (resolvedThumb.isNullOrBlank()) resolvedThumb = resolved.thumbnailUrl
+          if (resolvedTitle == "${platform.label} Reel" && resolved.title.isNotBlank()) {
+            resolvedTitle = resolved.title.take(72)
+          }
+          return MediaSniffer.normalizeCandidateVideoUrl(resolved.directMediaUrl)
+            ?.takeIf { it !in batchUsedVideoUrls }
+        }
+
+        var downloadedPair: Pair<DownloadRecord, File>? = null
+        val firstCandidate = candidates.firstOrNull() ?: resolvePermalinkCandidate()
+        if (firstCandidate != null) {
+          onBatchStatusUpdate(
+            "Saving reel ${state.batchCapturedCount + newlyCaptured + 1} / $targetTotal offline…"
+          )
+          downloadedPair =
+            downloadRepo.downloadSilentReelClip(
+              videoUrl = firstCandidate,
+              pageUrl = if (hasPermalink) item.pageUrl else firstCandidate,
+              title = resolvedTitle,
+              platformId = platform.id,
+              thumbnailUrl = resolvedThumb,
+              userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+            )
+          if (downloadedPair != null) {
+            batchUsedVideoUrls.add(firstCandidate)
+          }
+        }
+
+        if (downloadedPair == null && !triedResolver && hasPermalink) {
+          val resolvedCandidate = resolvePermalinkCandidate()
+          if (resolvedCandidate != null) {
+            downloadedPair =
+              downloadRepo.downloadSilentReelClip(
+                videoUrl = resolvedCandidate,
+                pageUrl = item.pageUrl,
+                title = resolvedTitle,
+                platformId = platform.id,
+                thumbnailUrl = resolvedThumb,
+                userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+              )
+            if (downloadedPair != null) {
+              batchUsedVideoUrls.add(resolvedCandidate)
+            }
+          }
+        }
+
+        if (downloadedPair == null && recentSniffed.isNotEmpty()) {
+          val sniffed = recentSniffed.firstOrNull { it !in batchUsedVideoUrls && !downloadRepo.hasSourceUrl(it) }
+          if (sniffed != null) {
+            downloadedPair =
+              downloadRepo.downloadSilentReelClip(
+                videoUrl = sniffed,
+                pageUrl = if (hasPermalink) item.pageUrl else sniffed,
+                title = resolvedTitle,
+                platformId = platform.id,
+                thumbnailUrl = resolvedThumb,
+                userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+              )
+            if (downloadedPair != null) {
+              batchUsedVideoUrls.add(sniffed)
+            }
+          }
+        }
+
+        if (downloadedPair != null) {
+          batchClipFiles.add(downloadedPair.second)
           capturedThis = true
         }
       }
-      if (!capturedThis && item.pageUrl.isNotBlank() && !downloadRepo.hasSourceUrl(item.pageUrl)) {
-        val saved = downloadRepo.saveReelBookmark(item)
+
+      // If no real MP4 stream could be obtained (e.g., YouTube Shorts / protected stream), keep a bookmark
+      if (!capturedThis && hasPermalink && !downloadRepo.hasSourceUrl(item.pageUrl)) {
+        val saved = downloadRepo.saveReelBookmark(item.copy(title = cleanTitle))
         if (saved != null) {
           capturedThis = true
         }
@@ -156,7 +288,10 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
       }
     }
 
-    val updatedCaptured = (state.batchCapturedCount + newlyCaptured).coerceAtMost(targetTotal)
+    val liveCheck = _uiState.value
+    if (liveCheck.batchTargetCount <= 0 || liveCheck.batchPlatform != platform) return newlyCaptured
+
+    val updatedCaptured = (liveCheck.batchCapturedCount + newlyCaptured).coerceAtMost(targetTotal)
     val reachedGoal = updatedCaptured >= targetTotal
     val finished = reachedGoal || isFinalAttempt
 
@@ -166,6 +301,9 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
 
     if (isFinalAttempt && isLoginWall && updatedCaptured == 0) {
       lastBatchEndedAtMs = System.currentTimeMillis()
+      batchClipFiles.clear()
+      batchUsedVideoUrls.clear()
+      batchProcessedKeys.clear()
       _uiState.update { cur ->
         cur.copy(
           batchTargetCount = 0,
@@ -179,19 +317,58 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
       return 0
     }
 
-    if (reachedGoal) {
+    if (finished && (reachedGoal || updatedCaptured > 0)) {
+      val clipsToExport = batchClipFiles.toList()
+      batchClipFiles.clear()
+      batchUsedVideoUrls.clear()
+      batchProcessedKeys.clear()
       lastBatchEndedAtMs = System.currentTimeMillis()
-      _uiState.update { cur ->
-        cur.copy(
-          batchCapturedCount = targetTotal,
-          batchTargetCount = targetTotal,
-          batchPlatform = platform,
-          batchStatusMessage = "Saved $targetTotal / $targetTotal ${platform.label} reels!",
-          batchCompletedHold = true,
-        )
+
+      var exportMsg = "Saved $updatedCaptured ${platform.label} reels to Downloads → All"
+      if (clipsToExport.isNotEmpty()) {
+        onBatchStatusUpdate("Saving ${clipsToExport.size} reels as 1 movie in Gallery…")
+        val export =
+          ReelMovieMerger.exportBatchToGallery(
+            context = appContext,
+            clipFiles = clipsToExport,
+            platformLabel = platform.label,
+          )
+        exportMsg =
+          when {
+            export.mergedIntoSingleMovie ->
+              "Saved ${export.clipCountExported} reels as 1 video in Gallery → ArenaInstagram"
+            export.clipCountExported > 0 ->
+              "Saved ${export.clipCountExported} reels to Downloads & Gallery → ArenaInstagram"
+            else ->
+              "Saved ${clipsToExport.size} offline reels to Downloads → All"
+          }
       }
-      viewModelScope.launch {
-        delay(1150L)
+
+      if (reachedGoal) {
+        _uiState.update { cur ->
+          cur.copy(
+            batchCapturedCount = targetTotal,
+            batchTargetCount = targetTotal,
+            batchPlatform = platform,
+            batchStatusMessage = exportMsg,
+            batchCompletedHold = true,
+          )
+        }
+        Toast.makeText(appContext, exportMsg, Toast.LENGTH_LONG).show()
+        viewModelScope.launch {
+          delay(1150L)
+          _uiState.update { cur ->
+            cur.copy(
+              batchCapturedCount = 0,
+              batchTargetCount = 0,
+              batchPlatform = null,
+              batchStatusMessage = "",
+              batchCompletedHold = false,
+              showDownloadsScreen = true,
+            )
+          }
+        }
+      } else {
         _uiState.update { cur ->
           cur.copy(
             batchCapturedCount = 0,
@@ -202,12 +379,16 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
             showDownloadsScreen = true,
           )
         }
+        Toast.makeText(appContext, exportMsg, Toast.LENGTH_LONG).show()
       }
       return newlyCaptured
     }
 
     if (finished) {
       lastBatchEndedAtMs = System.currentTimeMillis()
+      batchClipFiles.clear()
+      batchUsedVideoUrls.clear()
+      batchProcessedKeys.clear()
       _uiState.update { cur ->
         cur.copy(
           batchCapturedCount = 0,
@@ -218,18 +399,12 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
         )
       }
       val msg =
-        when {
-          updatedCaptured > 0 ->
-            "Saved $updatedCaptured / $targetTotal ${platform.label} reels to Downloads → All"
-          isLoginWall ->
-            "Please log in to ${platform.label} first"
-          else ->
-            "No new ${platform.label} reels found. Scroll to Reels feed and retry."
+        if (isLoginWall) {
+          "Please log in to ${platform.label} first"
+        } else {
+          "No new ${platform.label} reels found. Scroll to Reels feed and retry."
         }
       Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
-      if (updatedCaptured > 0) {
-        _uiState.update { it.copy(showDownloadsScreen = true) }
-      }
       return newlyCaptured
     }
 
@@ -247,10 +422,75 @@ class GramViewViewModel(application: Application) : AndroidViewModel(application
     return newlyCaptured
   }
 
+  fun onDownloadOfflineForSavedReel(record: DownloadRecord) {
+    if (record.platformId.equals("yt", ignoreCase = true)) {
+      Toast.makeText(
+        appContext,
+        "YouTube Shorts can't be saved offline directly. Tap Play in YouTube.",
+        Toast.LENGTH_LONG,
+      )
+        .show()
+      return
+    }
+    if (record.systemId in _upgradingRecordIds.value) return
+    _upgradingRecordIds.update { it + record.systemId }
+    viewModelScope.launch {
+      try {
+        val resolved =
+          MediaLinkResolver.resolve(
+            rawUrl = record.sourceUrl,
+            activeWebViewTitle = record.title,
+          )
+        val mp4Url = MediaSniffer.normalizeCandidateVideoUrl(resolved.directMediaUrl)
+        if (mp4Url == null) {
+          Toast.makeText(
+            appContext,
+            "Couldn't fetch video. Open this reel in ${platformDisplayName(record.platformId)} while logged in and retry.",
+            Toast.LENGTH_LONG,
+          )
+            .show()
+          return@launch
+        }
+        val pair =
+          downloadRepo.downloadSilentReelClip(
+            videoUrl = mp4Url,
+            pageUrl = record.sourceUrl,
+            title = record.title.ifBlank { resolved.title },
+            platformId = record.platformId,
+            thumbnailUrl = resolved.thumbnailUrl ?: record.thumbnailUrl,
+            userAgent = InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+            existingRecordToUpgrade = record,
+          )
+        if (pair != null) {
+          refreshDownloads()
+          ReelMovieMerger.exportBatchToGallery(
+            context = appContext,
+            clipFiles = listOf(pair.second),
+            platformLabel = platformDisplayName(record.platformId),
+          )
+          Toast.makeText(
+            appContext,
+            "Downloaded offline! Ready to play in Downloads & Gallery.",
+            Toast.LENGTH_SHORT,
+          )
+            .show()
+        } else {
+          Toast.makeText(appContext, "Download failed — check connection and retry.", Toast.LENGTH_SHORT)
+            .show()
+        }
+      } finally {
+        _upgradingRecordIds.update { it - record.systemId }
+      }
+    }
+  }
+
   fun onStopBatchSilent() {
     if (_uiState.value.batchTargetCount > 0) {
       lastBatchEndedAtMs = System.currentTimeMillis()
     }
+    batchClipFiles.clear()
+    batchUsedVideoUrls.clear()
+    batchProcessedKeys.clear()
     _uiState.update {
       if (it.batchTargetCount > 0) {
         it.copy(batchTargetCount = 0, batchCapturedCount = 0, batchPlatform = null)

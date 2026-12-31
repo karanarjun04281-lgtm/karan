@@ -9,7 +9,15 @@ import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.example.R
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,7 +27,99 @@ class DownloadRepository(private val context: Context) {
   private val downloadManager =
     context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
 
+  private val httpClient =
+    OkHttpClient.Builder()
+      .connectTimeout(12, TimeUnit.SECONDS)
+      .readTimeout(25, TimeUnit.SECONDS)
+      .followRedirects(true)
+      .build()
+
   private val recordsLock = Any()
+
+  private val reelsDir: File
+    get() =
+      File(context.filesDir, "reels").apply {
+        if (!exists()) mkdirs()
+      }
+
+  suspend fun downloadSilentReelClip(
+    videoUrl: String,
+    pageUrl: String,
+    title: String,
+    platformId: String,
+    thumbnailUrl: String?,
+    userAgent: String = com.example.webview.InstagramWebConfig.MOBILE_CHROME_USER_AGENT,
+    existingRecordToUpgrade: DownloadRecord? = null,
+  ): Pair<DownloadRecord, File>? =
+    withContext(Dispatchers.IO) {
+      val cleanUrl = MediaSniffer.normalizeCandidateVideoUrl(videoUrl) ?: return@withContext null
+      runCatching {
+          val cookie = runCatching { CookieManager.getInstance().getCookie(cleanUrl) }.getOrNull()
+          val referer =
+            when (platformId.lowercase()) {
+              "ig", "instagram" -> "https://www.instagram.com/"
+              "fb", "facebook" -> "https://m.facebook.com/"
+              "sc", "snapchat" -> "https://www.snapchat.com/"
+              "yt", "youtube" -> "https://m.youtube.com/"
+              else -> null
+            }
+          val reqBuilder =
+            Request.Builder()
+              .url(cleanUrl)
+              .header("User-Agent", userAgent)
+              .header("Accept", "*/*")
+          if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
+          if (referer != null) reqBuilder.header("Referer", referer)
+
+          val safeTitle =
+            title.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().take(36).ifBlank { "reel_$platformId" }
+          val uniqueId =
+            existingRecordToUpgrade?.systemId?.takeIf { it < -1L }
+              ?: -kotlin.math.abs(System.nanoTime().let { if (it == 0L) 2L else it })
+          val fileName = "${safeTitle}_${kotlin.math.abs(uniqueId) % 1_000_000}.mp4"
+          val outFile = File(reelsDir, fileName)
+
+          httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+            if (contentType.contains("text/html") || contentType.contains("application/json")) {
+              return@withContext null
+            }
+            val body = resp.body ?: return@withContext null
+            FileOutputStream(outFile).use { fos ->
+              body.byteStream().use { input -> input.copyTo(fos) }
+            }
+          }
+
+          if (!outFile.exists() || outFile.length() < 8_192L) {
+            outFile.delete()
+            return@withContext null
+          }
+
+          val keySource = pageUrl.ifBlank { cleanUrl }
+          val record =
+            DownloadRecord(
+              systemId = uniqueId,
+              title = title.ifBlank { "${platformId.uppercase()} Reel" },
+              fileName = fileName,
+              sourceUrl = keySource,
+              platformId = platformId,
+              qualityLabel = "HD Reel",
+              format = "MP4",
+              category = MediaCategory.VIDEO,
+              createdAtMs = existingRecordToUpgrade?.createdAtMs ?: System.currentTimeMillis(),
+              status = DownloadStatus.COMPLETED,
+              bytesDownloaded = outFile.length(),
+              bytesTotal = outFile.length(),
+              localUri = Uri.fromFile(outFile).toString(),
+              isReel = true,
+              thumbnailUrl = thumbnailUrl ?: existingRecordToUpgrade?.thumbnailUrl,
+            )
+          saveRecord(record)
+          record to outFile
+        }
+        .getOrNull()
+    }
 
   fun enqueueRealDownload(
     url: String,
@@ -196,7 +296,17 @@ class DownloadRepository(private val context: Context) {
 
     return saved
       .map { record ->
-        if (record.systemId < 0L) {
+        val localFile =
+          record.localUri?.takeIf { it.startsWith("file://") }?.let { uriStr ->
+            Uri.parse(uriStr).path?.let { File(it) }
+          }
+        if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+          record.copy(
+            status = DownloadStatus.COMPLETED,
+            bytesDownloaded = localFile.length(),
+            bytesTotal = localFile.length(),
+          )
+        } else if (record.systemId < 0L) {
           record.copy(status = DownloadStatus.SAVED_LINK)
         } else {
           val live = liveMap[record.systemId]
@@ -216,9 +326,16 @@ class DownloadRepository(private val context: Context) {
   }
 
   fun getPlayableLocalUri(record: DownloadRecord): Uri? {
+    val local = record.localUri
+    if (!local.isNullOrBlank() && local.startsWith("file://")) {
+      val file = Uri.parse(local).path?.let { File(it) }
+      if (file != null && file.exists() && file.length() > 0L) {
+        return Uri.fromFile(file)
+      }
+    }
     if (record.systemId <= 0L) return null
     return runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
-      ?: record.localUri?.let { Uri.parse(it) }
+      ?: local?.let { Uri.parse(it) }
   }
 
   fun openDownloadedFile(record: DownloadRecord): Boolean {
@@ -243,11 +360,17 @@ class DownloadRepository(private val context: Context) {
   }
 
   fun shareDownloadedFile(record: DownloadRecord): Boolean {
+    val localFile =
+      record.localUri?.takeIf { it.startsWith("file://") }?.let { Uri.parse(it).path?.let { p -> File(p) } }
     val uri =
-      if (record.systemId > 0L) {
-        runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
-      } else {
-        null
+      when {
+        localFile != null && localFile.exists() ->
+          runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", localFile)
+          }.getOrNull()
+        record.systemId > 0L ->
+          runCatching { downloadManager.getUriForDownloadedFile(record.systemId) }.getOrNull()
+        else -> null
       }
     val intent =
       if (uri != null && record.status == DownloadStatus.COMPLETED) {
@@ -281,7 +404,12 @@ class DownloadRepository(private val context: Context) {
       runCatching { downloadManager.remove(systemId) }
     }
     synchronized(recordsLock) {
-      val remaining = loadSavedRecords().filterNot { it.systemId == systemId }
+      val all = loadSavedRecords()
+      val target = all.firstOrNull { it.systemId == systemId }
+      target?.localUri?.takeIf { it.startsWith("file://") }?.let { uriStr ->
+        runCatching { Uri.parse(uriStr).path?.let { File(it).delete() } }
+      }
+      val remaining = all.filterNot { it.systemId == systemId }
       persistRecords(remaining)
     }
   }
@@ -292,6 +420,11 @@ class DownloadRepository(private val context: Context) {
       val systemIds = all.filter { it.systemId > 0L }.map { it.systemId }.toLongArray()
       if (systemIds.isNotEmpty()) {
         runCatching { downloadManager.remove(*systemIds) }
+      }
+      all.forEach { rec ->
+        rec.localUri?.takeIf { it.startsWith("file://") }?.let { uriStr ->
+          runCatching { Uri.parse(uriStr).path?.let { File(it).delete() } }
+        }
       }
       persistRecords(emptyList())
     }
@@ -353,6 +486,9 @@ class DownloadRepository(private val context: Context) {
             status =
               runCatching { DownloadStatus.valueOf(statusName) }
                 .getOrDefault(if (id < 0L) DownloadStatus.SAVED_LINK else DownloadStatus.PENDING),
+            bytesDownloaded = obj.optLong("bytesDownloaded", 0L),
+            bytesTotal = obj.optLong("bytesTotal", 0L),
+            localUri = obj.optString("localUri").takeIf { it.isNotBlank() },
             isReel = obj.optBoolean("isReel", false),
             thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
           )
@@ -376,6 +512,9 @@ class DownloadRepository(private val context: Context) {
           put("category", rec.category.name)
           put("createdAtMs", rec.createdAtMs)
           put("status", rec.status.name)
+          put("bytesDownloaded", rec.bytesDownloaded)
+          put("bytesTotal", rec.bytesTotal)
+          put("localUri", rec.localUri ?: "")
           put("isReel", rec.isReel)
           put("thumbnailUrl", rec.thumbnailUrl ?: "")
         }

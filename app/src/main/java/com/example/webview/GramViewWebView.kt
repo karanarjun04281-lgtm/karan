@@ -17,9 +17,11 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.downloads.MediaSniffer
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -195,13 +197,14 @@ fun MultiPlatformWebViewHost(
             } else {
               setBackgroundColor(android.graphics.Color.parseColor("#0E0F14"))
             }
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             isFocusable = true
             isFocusableInTouchMode = true
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-              setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+              setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
             }
 
             val cookieManager = CookieManager.getInstance()
@@ -211,6 +214,7 @@ fun MultiPlatformWebViewHost(
               settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                databaseEnabled = true
                 loadsImagesAutomatically = true
                 mediaPlaybackRequiresUserGesture = false
                 useWideViewPort = true
@@ -225,6 +229,9 @@ fun MultiPlatformWebViewHost(
                 setSupportMultipleWindows(false)
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                  offscreenPreRaster = true
+                }
                 userAgentString = InstagramWebConfig.MOBILE_CHROME_USER_AGENT
               }
 
@@ -259,6 +266,14 @@ fun MultiPlatformWebViewHost(
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                   if (url == null) return false
                   return handleUrlRouting(context, platform, view, url)
+                }
+
+                override fun shouldInterceptRequest(
+                  view: WebView?,
+                  request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                  MediaSniffer.recordIfVideoUrl(platform, request?.url?.toString(), null)
+                  return super.shouldInterceptRequest(view, request)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
