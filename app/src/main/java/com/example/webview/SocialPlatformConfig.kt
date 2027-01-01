@@ -251,6 +251,10 @@ object SocialPlatformConfig {
               style.textContent = [
                 'html, body { overscroll-behavior-y: contain !important; -webkit-overflow-scrolling: touch !important; }',
                 'a[href^="intent:"], a[href*="play.google.com/store/apps"], a[href*="apps.apple.com"], a[href*="itunes.apple.com"], a[href*="onelink.me"] { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
+                '.gv-fb-reels-dark, .gv-fb-reels-dark body { background-color: #000000 !important; overscroll-behavior-y: contain !important; }',
+                '.gv-fb-reels-snap-host { scroll-snap-type: y mandatory !important; overscroll-behavior-y: contain !important; }',
+                '.gv-fb-reels-snap-host.gv-animating { scroll-snap-type: none !important; }',
+                '.gv-fb-reel-slot { scroll-snap-align: start !important; scroll-snap-stop: always !important; background-color: #000000 !important; }',
                 '$extraCssSelectors { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; opacity: 0 !important; pointer-events: none !important; }'
               ].join('\n');
               (document.head || document.documentElement).appendChild(style);
@@ -388,12 +392,469 @@ object SocialPlatformConfig {
           }
         }
 
+        var lastOptScanAt = 0;
+        var optScrollBusyUntil = 0;
+
+        function markOptScrollBusy(ms) {
+          var until = Date.now() + (ms || 1400);
+          if (until > optScrollBusyUntil) optScrollBusyUntil = until;
+        }
+
+        // Dedicated crisp 1-swipe = 1-Reel lock + instant playback engine for Facebook Reels
+        if (PLATFORM_ID === 'fb' && !window.__gvFbReelsEngine) {
+          window.__gvFbReelsEngine = true;
+          var fbCachedScroller = null;
+          var fbRafId = 0;
+          var fbIsAnimating = false;
+          var fbWheelLockUntil = 0;
+          var fbAlignTimer = null;
+          var fbPlayToken = 0;
+          var fbRetryTimers = [];
+          var fbUserPausedCard = null;
+
+          function fbClearRetries() {
+            for (var i = 0; i < fbRetryTimers.length; i++) clearTimeout(fbRetryTimers[i]);
+            fbRetryTimers = [];
+          }
+
+          function fbIsDocEl(el) {
+            return !el || el === document.body || el === document.documentElement || el === document.scrollingElement;
+          }
+
+          function fbGetScrollTop(sc) {
+            if (fbIsDocEl(sc)) {
+              return window.pageYOffset || document.documentElement.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
+            }
+            return sc.scrollTop || 0;
+          }
+
+          function fbSetScrollTopRaw(sc, top) {
+            var safe = top < 0 ? 0 : top;
+            if (fbIsDocEl(sc)) {
+              window.scrollTo(0, safe);
+            } else {
+              sc.scrollTop = safe;
+            }
+          }
+
+          function fbHasTallVerticalVideo() {
+            var vh = window.innerHeight || 720;
+            var videos = document.querySelectorAll('video');
+            for (var i = 0; i < videos.length; i++) {
+              var r = videos[i].getBoundingClientRect();
+              if (r.height >= vh * 0.48 && r.height >= r.width * 1.05 && r.bottom > vh * 0.2 && r.top < vh * 0.8) {
+                return true;
+              }
+            }
+            return false;
+          }
+
+          function isFbReelsRoute() {
+            var path = ((window.location && window.location.pathname) || '').toLowerCase();
+            var host = ((window.location && window.location.hostname) || '').toLowerCase();
+            if (path.indexOf('/reel') !== -1 || path.indexOf('/share/r/') !== -1 || path.indexOf('/share/v/') !== -1 || host === 'fb.watch') {
+              return true;
+            }
+            if (path.indexOf('/watch') !== -1 || path.indexOf('/videos/') !== -1) {
+              return fbHasTallVerticalVideo();
+            }
+            return false;
+          }
+
+          function fbGetQualifyingVideos() {
+            var all = document.querySelectorAll('video');
+            var vw = window.innerWidth || 360;
+            var out = [];
+            for (var i = 0; i < all.length; i++) {
+              var v = all[i];
+              var r = v.getBoundingClientRect();
+              if (r.width >= Math.min(180, vw * 0.42) && r.height >= 140) {
+                out.push(v);
+              }
+            }
+            return out;
+          }
+
+          function fbGetScroller(videos) {
+            if (fbCachedScroller && document.contains(fbCachedScroller) && !fbIsDocEl(fbCachedScroller) && fbCachedScroller.scrollHeight > fbCachedScroller.clientHeight + 80) {
+              return fbCachedScroller;
+            }
+            var vh = window.innerHeight || 720;
+            if (videos && videos.length > 0) {
+              var el = videos[0].parentElement;
+              while (el && el !== document.body && el !== document.documentElement) {
+                var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                var oy = cs ? cs.overflowY : '';
+                if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
+                    el.scrollHeight > el.clientHeight + 80 && el.clientHeight >= vh * 0.5) {
+                  fbCachedScroller = el;
+                  return el;
+                }
+                el = el.parentElement;
+              }
+            }
+            fbCachedScroller = document.scrollingElement || document.documentElement || document.body;
+            return fbCachedScroller;
+          }
+
+          function fbGetCards(sc, videos) {
+            var cards = [];
+            var seen = [];
+            for (var i = 0; i < videos.length; i++) {
+              var node = videos[i].parentElement || videos[i];
+              var best = node;
+              while (node && node !== sc && node !== document.body && node !== document.documentElement) {
+                if (node.querySelectorAll && node.querySelectorAll('video').length > 1) break;
+                best = node;
+                node = node.parentElement;
+              }
+              if (seen.indexOf(best) === -1) {
+                seen.push(best);
+                cards.push(best);
+              }
+            }
+            cards.sort(function(a, b) {
+              return a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+            });
+            return cards;
+          }
+
+          function fbGetActiveIdx(sc, cards) {
+            var cTop = fbIsDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
+            var cH = fbIsDocEl(sc) ? (window.innerHeight || 720) : (sc.clientHeight || window.innerHeight || 720);
+            var cBot = cTop + cH;
+            var bestIdx = 0;
+            var bestOv = -1;
+            for (var i = 0; i < cards.length; i++) {
+              var r = cards[i].getBoundingClientRect();
+              var ov = Math.min(r.bottom, cBot) - Math.max(r.top, cTop);
+              if (ov > bestOv) { bestOv = ov; bestIdx = i; }
+            }
+            return bestIdx;
+          }
+
+          function fbTryPlayVideo(v) {
+            if (!v || typeof v.play !== 'function') return;
+            try {
+              if (!v.paused && v.readyState >= 2) return;
+              var p = v.play();
+              if (p && typeof p.catch === 'function') {
+                p.catch(function(err) {
+                  if (err && err.name === 'NotAllowedError' && !v.muted) {
+                    try {
+                      v.muted = true;
+                      var mp = v.play();
+                      if (mp && typeof mp.catch === 'function') mp.catch(function() {});
+                    } catch (e2) {}
+                  }
+                });
+              }
+            } catch (e) {}
+          }
+
+          function fbKickPlayCard(targetCard, cards, token) {
+            try {
+              if (token !== fbPlayToken) return;
+              var pausedCard = fbUserPausedCard;
+              for (var i = 0; i < cards.length; i++) {
+                var card = cards[i];
+                var vids = card.querySelectorAll ? card.querySelectorAll('video') : [];
+                for (var j = 0; j < vids.length; j++) {
+                  var v = vids[j];
+                  if (card === targetCard) {
+                    if (card === pausedCard) continue;
+                    fbTryPlayVideo(v);
+                    var hookKey = String(token);
+                    if (v.dataset.gvFbPlayHook !== hookKey) {
+                      v.dataset.gvFbPlayHook = hookKey;
+                      (function(vid, tok, cardRef) {
+                        var onReady = function() {
+                          if (tok !== fbPlayToken || fbUserPausedCard === cardRef) return;
+                          fbTryPlayVideo(vid);
+                        };
+                        vid.addEventListener('canplay', onReady, { once: true });
+                        vid.addEventListener('loadeddata', onReady, { once: true });
+                      })(v, token, card);
+                    }
+                  } else {
+                    if (!v.paused && typeof v.pause === 'function') v.pause();
+                  }
+                }
+              }
+            } catch (e) {}
+          }
+
+          function fbScheduleInstantPlay(targetCard, cards) {
+            fbClearRetries();
+            fbPlayToken++;
+            var token = fbPlayToken;
+            fbUserPausedCard = null;
+            fbKickPlayCard(targetCard, cards, token);
+            var delays = [120, 320, 650];
+            for (var i = 0; i < delays.length; i++) {
+              (function(ms) {
+                fbRetryTimers.push(setTimeout(function() {
+                  if (token !== fbPlayToken || fbUserPausedCard === targetCard) return;
+                  if (!document.contains(targetCard)) return;
+                  fbKickPlayCard(targetCard, cards, token);
+                }, ms));
+              })(delays[i]);
+            }
+          }
+
+          function fbNotifyPlatformScroll(sc) {
+            try {
+              window.__gvSyntheticScroll = true;
+              var evt = new Event('scroll', { bubbles: false });
+              if (fbIsDocEl(sc)) {
+                window.dispatchEvent(evt);
+              } else if (sc && typeof sc.dispatchEvent === 'function') {
+                sc.dispatchEvent(evt);
+                window.dispatchEvent(evt);
+              }
+            } catch (e) {
+            } finally {
+              window.__gvSyntheticScroll = false;
+            }
+          }
+
+          function fbApplyVideoQualityAndLock() {
+            try {
+              if (!isFbReelsRoute()) {
+                document.documentElement.classList.remove('gv-fb-reels-dark');
+                if (fbCachedScroller && fbCachedScroller.classList) {
+                  fbCachedScroller.classList.remove('gv-fb-reels-snap-host');
+                }
+                return;
+              }
+              if (!document.documentElement.classList.contains('gv-fb-reels-dark')) {
+                document.documentElement.classList.add('gv-fb-reels-dark');
+              }
+              var videos = fbGetQualifyingVideos();
+              for (var i = 0; i < videos.length; i++) {
+                var vid = videos[i];
+                if (!vid.hasAttribute('playsinline')) {
+                  vid.setAttribute('playsinline', '');
+                  vid.setAttribute('webkit-playsinline', '');
+                }
+                if (vid.videoWidth > 0 && vid.videoHeight > 0 && vid.videoHeight >= vid.videoWidth * 1.25) {
+                  if (vid.style.objectFit !== 'cover') {
+                    vid.style.setProperty('object-fit', 'cover', 'important');
+                  }
+                }
+              }
+              if (videos.length < 2) return;
+              var sc = fbGetScroller(videos);
+              if (sc && sc.classList && !sc.classList.contains('gv-fb-reels-snap-host')) {
+                sc.classList.add('gv-fb-reels-snap-host');
+              }
+              var cards = fbGetCards(sc, videos);
+              var cH = fbIsDocEl(sc) ? (window.innerHeight || 720) : (sc.clientHeight || window.innerHeight || 720);
+              var slotH = Math.max(360, Math.round(cH));
+              for (var k = 0; k < cards.length; k++) {
+                var card = cards[k];
+                if (!card.classList.contains('gv-fb-reel-slot')) {
+                  card.classList.add('gv-fb-reel-slot');
+                }
+                var h = card.getBoundingClientRect().height;
+                if (h > 80 && h < slotH * 0.88 && card.dataset.gvSlotH !== String(slotH)) {
+                  card.style.setProperty('min-height', slotH + 'px', 'important');
+                  card.dataset.gvSlotH = String(slotH);
+                }
+              }
+            } catch (e) {}
+          }
+
+          window.__gvFbApplyLock = fbApplyVideoQualityAndLock;
+
+          function fbFastSnapToCard(sc, cards, idx) {
+            if (!sc || !cards || cards.length === 0) return;
+            var targetIdx = Math.max(0, Math.min(cards.length - 1, idx));
+            var card = cards[targetIdx];
+            var cTop = fbIsDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
+            var startY = fbGetScrollTop(sc);
+            var targetY = Math.max(0, Math.round(startY + (card.getBoundingClientRect().top - cTop)));
+            var dist = targetY - startY;
+
+            if (fbRafId) {
+              cancelAnimationFrame(fbRafId);
+              fbRafId = 0;
+            }
+            markOptScrollBusy(1500);
+            fbScheduleInstantPlay(card, cards);
+
+            if (Math.abs(dist) < 4) {
+              fbSetScrollTopRaw(sc, targetY);
+              fbIsAnimating = false;
+              fbNotifyPlatformScroll(sc);
+              return;
+            }
+
+            fbIsAnimating = true;
+            if (sc.classList) sc.classList.add('gv-animating');
+            var startTs = (window.performance && performance.now) ? performance.now() : Date.now();
+            var duration = 195;
+
+            function step(nowTs) {
+              var t = Math.min(1, ((nowTs || Date.now()) - startTs) / duration);
+              var eased = 1 - Math.pow(1 - t, 3);
+              fbSetScrollTopRaw(sc, startY + dist * eased);
+              if (t < 1) {
+                fbRafId = requestAnimationFrame(step);
+              } else {
+                fbRafId = 0;
+                var finalY = document.contains(card)
+                  ? Math.max(0, Math.round(fbGetScrollTop(sc) + (card.getBoundingClientRect().top - cTop)))
+                  : targetY;
+                fbSetScrollTopRaw(sc, finalY);
+                if (sc.classList) sc.classList.remove('gv-animating');
+                fbIsAnimating = false;
+                fbNotifyPlatformScroll(sc);
+                fbKickPlayCard(card, cards, fbPlayToken);
+              }
+            }
+            fbRafId = requestAnimationFrame(step);
+          }
+
+          function fbIsOverlayTarget(target, sc) {
+            if (!target || !target.closest) return false;
+            if (target.closest('[role="dialog"], [aria-modal="true"], input, textarea, select, [contenteditable="true"]')) {
+              return true;
+            }
+            var el = target;
+            while (el && el !== sc && el !== document.body && el !== document.documentElement) {
+              var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+              if (cs && (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 24) {
+                return true;
+              }
+              el = el.parentElement;
+            }
+            return false;
+          }
+
+          var fg = { active: false, vertical: false, rejected: false, sx: 0, sy: 0, ly: 0, st: 0 };
+
+          window.addEventListener('touchstart', function(e) {
+            fg.active = false; fg.vertical = false; fg.rejected = false;
+            if (window.__gvBatchScrolling || !isFbReelsRoute()) return;
+            if (!e.touches || e.touches.length !== 1) return;
+            if (fbIsOverlayTarget(e.target, fbCachedScroller)) return;
+            var t = e.touches[0];
+            fg.active = true;
+            fg.sx = t.clientX;
+            fg.sy = t.clientY;
+            fg.ly = t.clientY;
+            fg.st = Date.now();
+            markOptScrollBusy(1500);
+          }, { passive: true, capture: true });
+
+          document.addEventListener('click', function(e) {
+            if (!isFbReelsRoute() || !e.target || !e.target.closest) return;
+            if (e.target.closest('button, a, [role="button"], input, textarea')) return;
+            var card = e.target.closest('.gv-fb-reel-slot');
+            if (!card) return;
+            setTimeout(function() {
+              var v = card.querySelector ? card.querySelector('video') : null;
+              if (!v) return;
+              fbUserPausedCard = v.paused ? card : null;
+            }, 90);
+          }, { passive: true, capture: true });
+
+          // Zero DOM layout reads in touchmove = silky smooth Facebook Reels scrolling!
+          window.addEventListener('touchmove', function(e) {
+            markOptScrollBusy(1500);
+            if (!fg.active || fg.rejected || window.__gvBatchScrolling) return;
+            if (!e.touches || e.touches.length !== 1) return;
+            var t = e.touches[0];
+            var dx = t.clientX - fg.sx;
+            var dy = t.clientY - fg.sy;
+            fg.ly = t.clientY;
+            if (!fg.vertical) {
+              if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+              if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+                fg.rejected = true;
+                return;
+              }
+              fg.vertical = true;
+            }
+            if (e.cancelable) e.preventDefault();
+          }, { passive: false, capture: true });
+
+          function fbEndGesture() {
+            if (!fg.active) return;
+            var wasVertical = fg.vertical;
+            var dy = fg.ly - fg.sy;
+            var elapsed = Math.max(1, Date.now() - fg.st);
+            var vel = dy / elapsed;
+            fg.active = false; fg.vertical = false; fg.rejected = false;
+            if (!wasVertical || window.__gvBatchScrolling || !isFbReelsRoute()) return;
+
+            var videos = fbGetQualifyingVideos();
+            if (videos.length === 0) return;
+            var sc = fbGetScroller(videos);
+            var cards = fbGetCards(sc, videos);
+            if (cards.length < 2) return;
+            var curIdx = fbGetActiveIdx(sc, cards);
+            var nextIdx = curIdx;
+            if (dy < -20 || (dy < -10 && vel < -0.14)) {
+              nextIdx = Math.min(cards.length - 1, curIdx + 1);
+            } else if (dy > 20 || (dy > 10 && vel > 0.14)) {
+              nextIdx = Math.max(0, curIdx - 1);
+            }
+            fbFastSnapToCard(sc, cards, nextIdx);
+          }
+          window.addEventListener('touchend', fbEndGesture, { passive: true, capture: true });
+          window.addEventListener('touchcancel', fbEndGesture, { passive: true, capture: true });
+
+          window.addEventListener('wheel', function(e) {
+            if (window.__gvBatchScrolling || !isFbReelsRoute()) return;
+            if (Math.abs(e.deltaY || 0) < 6) return;
+            var videos = fbGetQualifyingVideos();
+            if (videos.length === 0) return;
+            var sc = fbGetScroller(videos);
+            if (fbIsOverlayTarget(e.target, sc)) return;
+            var cards = fbGetCards(sc, videos);
+            if (cards.length < 2) return;
+            if (e.cancelable) e.preventDefault();
+            var now = Date.now();
+            if (now < fbWheelLockUntil) return;
+            fbWheelLockUntil = now + 240;
+            var curIdx = fbGetActiveIdx(sc, cards);
+            fbFastSnapToCard(sc, cards, curIdx + (e.deltaY > 0 ? 1 : -1));
+          }, { passive: false, capture: true });
+
+          window.addEventListener('scroll', function() {
+            if (window.__gvSyntheticScroll) return;
+            markOptScrollBusy(1200);
+            if (window.__gvBatchScrolling || fbIsAnimating || fg.active || !isFbReelsRoute()) return;
+            if (fbAlignTimer) clearTimeout(fbAlignTimer);
+            fbAlignTimer = setTimeout(function() {
+              if (window.__gvBatchScrolling || fbIsAnimating || fg.active || !isFbReelsRoute()) return;
+              var videos = fbGetQualifyingVideos();
+              if (videos.length < 2) return;
+              var sc = fbGetScroller(videos);
+              var cards = fbGetCards(sc, videos);
+              if (cards.length < 2) return;
+              var idx = fbGetActiveIdx(sc, cards);
+              var cTop = fbIsDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
+              if (Math.abs(cards[idx].getBoundingClientRect().top - cTop) > 12) {
+                fbFastSnapToCard(sc, cards, idx);
+              }
+            }, 180);
+          }, { passive: true, capture: true });
+        }
+
         window.__gvOptimizePlatform = function() {
           try {
+            if (window.__gvFbApplyLock) window.__gvFbApplyLock();
+            var now = Date.now();
+            if (now < optScrollBusyUntil || now - lastOptScanAt < 1100) return;
+            lastOptScanAt = now;
+
             hideAppStoreLinks();
             hidePromoDialogs();
 
-            var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"], span, div');
+            var candidates = document.querySelectorAll('a, button, [role="button"], [role="link"]');
             for (var i = 0; i < candidates.length; i++) {
               var el = candidates[i];
               if (el.dataset.gvHidden === '1') continue;
@@ -401,12 +862,12 @@ object SocialPlatformConfig {
               var raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
               if (raw.length === 0 || raw.length > 90) continue;
               var lower = raw.toLowerCase();
-              if (exactPromptTexts[lower] || (el.tagName && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && promoPhraseRegex.test(raw))) {
+              if (exactPromptTexts[lower] || promoPhraseRegex.test(raw)) {
                 hidePrompt(el);
               }
             }
 
-            // Ensure inline playback & high-quality preloading for all videos
+            // Ensure inline playback without thrashing preload=auto on background Reels videos
             var videos = document.querySelectorAll('video');
             for (var j = 0; j < videos.length; j++) {
               var vid = videos[j];
@@ -414,7 +875,7 @@ object SocialPlatformConfig {
                 vid.setAttribute('playsinline', '');
                 vid.setAttribute('webkit-playsinline', '');
               }
-              if (vid.getAttribute('preload') !== 'auto') {
+              if (PLATFORM_ID !== 'fb' && !vid.hasAttribute('preload')) {
                 vid.setAttribute('preload', 'auto');
                 try { vid.preload = 'auto'; } catch (err) {}
               }
@@ -432,7 +893,7 @@ object SocialPlatformConfig {
             oTimer = setTimeout(function() {
               oTimer = null;
               window.__gvOptimizePlatform();
-            }, 250);
+            }, 650);
           }).observe(document.body, { childList: true, subtree: true });
         }
 
@@ -521,7 +982,7 @@ object SocialPlatformConfig {
           }
 
           function markUserScrolled() {
-            if (window.__gvBatchScrolling) return;
+            if (window.__gvBatchScrolling || window.__gvSyntheticScroll) return;
             if (!isShortFormPath()) return;
             lastUserScrollAt = Date.now();
             scheduleChecks();
