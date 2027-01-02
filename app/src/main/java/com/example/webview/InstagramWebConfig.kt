@@ -147,9 +147,29 @@ object InstagramWebConfig {
               '.gv-reels-snap-host { scroll-snap-type: y mandatory !important; overscroll-behavior-y: contain !important; }',
               '.gv-reels-snap-host.gv-animating { scroll-snap-type: none !important; }',
               '.gv-reel-slot { scroll-snap-align: start !important; scroll-snap-stop: always !important; background-color: #000000 !important; }',
-              '.gv-reel-slot video { transform: translateZ(0); -webkit-transform: translateZ(0); backface-visibility: hidden; -webkit-backface-visibility: hidden; will-change: transform; }'
+              '.gv-active-reel video { transform: translateZ(0); -webkit-transform: translateZ(0); backface-visibility: hidden; -webkit-backface-visibility: hidden; }'
             ].join('\n');
             (document.head || document.documentElement).appendChild(style);
+          }
+          var preconnectHosts = [
+            'https://scontent.cdninstagram.com',
+            'https://static.cdninstagram.com',
+            'https://video.cdninstagram.com'
+          ];
+          var headEl = document.head || document.documentElement;
+          for (var ph = 0; ph < preconnectHosts.length; ph++) {
+            var href = preconnectHosts[ph];
+            if (!document.querySelector('link[rel="preconnect"][href="' + href + '"]')) {
+              var lc = document.createElement('link');
+              lc.rel = 'preconnect';
+              lc.href = href;
+              lc.crossOrigin = 'anonymous';
+              headEl.appendChild(lc);
+              var ld = document.createElement('link');
+              ld.rel = 'dns-prefetch';
+              ld.href = href;
+              headEl.appendChild(ld);
+            }
           }
         } catch (e) {}
       }
@@ -275,10 +295,18 @@ object InstagramWebConfig {
           var pauseCard = userPausedCard;
           for (var i = 0; i < cards.length; i++) {
             var card = cards[i];
+            var isTarget = card === targetCard;
+            if (card.classList) {
+              if (isTarget) card.classList.add('gv-active-reel');
+              else card.classList.remove('gv-active-reel');
+            }
             var vids = card.querySelectorAll ? card.querySelectorAll('video') : [];
             for (var j = 0; j < vids.length; j++) {
               var v = vids[j];
-              if (card === targetCard) {
+              if (isTarget) {
+                try {
+                  if (v.getAttribute('fetchpriority') !== 'high') v.setAttribute('fetchpriority', 'high');
+                } catch (ep) {}
                 if (card === pauseCard) continue;
                 tryPlayVideo(v);
                 var hookKey = String(token);
@@ -294,6 +322,9 @@ object InstagramWebConfig {
                   })(v, token, card);
                 }
               } else {
+                try {
+                  if (v.getAttribute('fetchpriority') !== 'low') v.setAttribute('fetchpriority', 'low');
+                } catch (ep2) {}
                 if (!v.paused && typeof v.pause === 'function') v.pause();
               }
             }
@@ -480,8 +511,8 @@ object InstagramWebConfig {
         } catch (e) {}
       }
 
-      // Facebook-inspired heavy weighted snap: easeOutQuart magnetic settle + velocity-aware timing + instant play
-      function fastSnapToCard(sc, cards, idx, flickVel) {
+      // Ultra-clean zero-thrash 175ms easeOutCubic snap (matches Facebook's smooth zero-lag engine!)
+      function fastSnapToCard(sc, cards, idx) {
         if (!sc || !cards || cards.length === 0) return;
         var targetIdx = Math.max(0, Math.min(cards.length - 1, idx));
         var card = cards[targetIdx];
@@ -508,21 +539,16 @@ object InstagramWebConfig {
         isAnimating = true;
         if (sc.classList) sc.classList.add('gv-animating');
         var startTs = (window.performance && performance.now) ? performance.now() : Date.now();
-        var absVel = Math.abs(flickVel || 0);
-        var vh = isDocEl(sc) ? (window.innerHeight || 720) : (sc.clientHeight || window.innerHeight || 720);
-        var ratio = Math.min(1, Math.abs(dist) / Math.max(300, vh));
-        // Heavy, authoritative magnetic lock: fast flick = 145ms crisp catch, gentle drag = 225ms solid settle
-        var duration = absVel > 0.65 ? 145 : Math.round(165 + ratio * 60);
+        var duration = 175;
 
         function step(nowTs) {
           var t = Math.min(1, ((nowTs || Date.now()) - startTs) / duration);
-          var eased = 1 - Math.pow(1 - t, 4);
+          var eased = 1 - Math.pow(1 - t, 3);
           setScrollTopRaw(sc, startY + dist * eased);
           if (t < 1) {
             rafId = requestAnimationFrame(step);
           } else {
             rafId = 0;
-            // Exact pixel lock to top of target card (zero bounce or half-reel drift)
             var finalY = document.contains(card)
               ? Math.max(0, Math.round(getScrollTop(sc) + (card.getBoundingClientRect().top - cTop)))
               : targetY;
@@ -557,29 +583,11 @@ object InstagramWebConfig {
         var g = {
           active: false, vertical: false, rejected: false,
           sx: 0, sy: 0, ly: 0, st: 0, prevY: 0, prevTs: 0, instVel: 0,
-          sc: null, cards: null, startIdx: 0, startScrollY: 0,
-          slotH: 720, maxScroll: 0, peekedDir: 0, dragRaf: 0, pendingY: 0
+          sc: null, cards: null, startIdx: 0
         };
 
-        function flushDragFrame() {
-          g.dragRaf = 0;
-          if (!g.active || !g.vertical || !g.sc) return;
-          setScrollTopRaw(g.sc, g.pendingY);
-        }
-
-        function releaseDragClass() {
-          if (g.dragRaf) {
-            cancelAnimationFrame(g.dragRaf);
-            g.dragRaf = 0;
-          }
-          if (g.sc && g.sc.classList && !isAnimating) {
-            g.sc.classList.remove('gv-animating');
-          }
-        }
-
         window.addEventListener('touchstart', function(e) {
-          releaseDragClass();
-          g.active = false; g.vertical = false; g.rejected = false; g.peekedDir = 0;
+          g.active = false; g.vertical = false; g.rejected = false;
           g.sc = null; g.cards = null; g.instVel = 0;
           if (window.__gvBatchScrolling || !isOnReelsRoute()) return;
           if (!e.touches || e.touches.length !== 1) return;
@@ -595,23 +603,14 @@ object InstagramWebConfig {
           g.prevTs = now;
           markScrollBusy(1600);
 
-          // Pre-cache geometry ONCE on touchstart so touchmove has ZERO layout reads (silky 60-120fps)
           var videos = getQualifyingVideos();
           if (videos.length > 0) {
             var sc = getScroller(videos);
             var cards = getCards(sc, videos);
             if (cards.length >= 2) {
-              if (rafId) {
-                cancelAnimationFrame(rafId);
-                rafId = 0;
-                isAnimating = false;
-              }
               g.sc = sc;
               g.cards = cards;
               g.startIdx = getActiveIdx(sc, cards);
-              g.startScrollY = getScrollTop(sc);
-              g.slotH = isDocEl(sc) ? (window.innerHeight || 720) : (sc.clientHeight || window.innerHeight || 720);
-              g.maxScroll = Math.max(0, (isDocEl(sc) ? document.documentElement.scrollHeight : sc.scrollHeight) - g.slotH);
             }
           }
         }, { passive: true, capture: true });
@@ -629,7 +628,7 @@ object InstagramWebConfig {
           }, 90);
         }, { passive: true, capture: true });
 
-        // Heavy weighted finger-follow drag with zero DOM layout reads + swipe-ahead pre-warming!
+        // Zero scrollTop writes & zero DOM reads in touchmove = buttery smooth Facebook-grade responsiveness!
         window.addEventListener('touchmove', function(e) {
           markScrollBusy(1600);
           if (!g.active || g.rejected || window.__gvBatchScrolling) return;
@@ -645,7 +644,6 @@ object InstagramWebConfig {
             g.prevTs = now;
           }
           g.ly = t.clientY;
-
           if (!g.vertical) {
             if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
             if (Math.abs(dx) > Math.abs(dy) * 1.15) {
@@ -653,29 +651,8 @@ object InstagramWebConfig {
               return;
             }
             g.vertical = true;
-            if (g.sc && g.sc.classList) g.sc.classList.add('gv-animating');
           }
-
           if (e.cancelable) e.preventDefault();
-
-          if (g.sc && g.cards && g.cards.length >= 2) {
-            // Subtle weighted resistance (0.82x feels solid/heavy like Facebook Reels; firmer at edges)
-            var atTopEdge = g.startIdx === 0 && dy > 0;
-            var atBotEdge = g.startIdx >= g.cards.length - 1 && dy < 0;
-            var weight = (atTopEdge || atBotEdge) ? 0.16 : 0.82;
-            var rawY = g.startScrollY - (dy * weight);
-            g.pendingY = Math.max(0, Math.min(g.maxScroll, rawY));
-            if (!g.dragRaf) {
-              g.dragRaf = requestAnimationFrame(flushDragFrame);
-            }
-
-            // Pre-warm incoming Reel the instant user drags 18px toward it (loads BEFORE thumb lifts!)
-            var dir = dy < -18 ? 1 : (dy > 18 ? -1 : 0);
-            if (dir !== 0 && dir !== g.peekedDir) {
-              g.peekedDir = dir;
-              notifyPlatformScroll(g.sc);
-            }
-          }
         }, { passive: false, capture: true });
 
         function endGesture() {
@@ -684,24 +661,13 @@ object InstagramWebConfig {
           var dy = g.ly - g.sy;
           var elapsed = Math.max(1, Date.now() - g.st);
           var avgVel = dy / elapsed;
-          // Combine instantaneous flick speed with average drag speed for Facebook-like responsiveness
           var vel = Math.abs(g.instVel) > Math.abs(avgVel) ? g.instVel : avgVel;
           var sc = g.sc;
           var cards = g.cards;
           var startIdx = g.startIdx;
-          var slotH = g.slotH || 720;
-
-          if (g.dragRaf) {
-            cancelAnimationFrame(g.dragRaf);
-            g.dragRaf = 0;
-          }
           g.active = false; g.vertical = false; g.rejected = false;
-          g.sc = null; g.cards = null; g.peekedDir = 0;
-
-          if (!wasVertical || window.__gvBatchScrolling || !isOnReelsRoute()) {
-            if (sc && sc.classList && !isAnimating) sc.classList.remove('gv-animating');
-            return;
-          }
+          g.sc = null; g.cards = null;
+          if (!wasVertical || window.__gvBatchScrolling || !isOnReelsRoute()) return;
 
           if (!sc || !cards || cards.length < 2) {
             var videos = getQualifyingVideos();
@@ -712,15 +678,13 @@ object InstagramWebConfig {
             startIdx = getActiveIdx(sc, cards);
           }
 
-          // Strict 1-by-1 target relative to startIdx (never double-skips even after a long weighted drag!)
-          var distThresh = Math.min(92, Math.max(24, slotH * 0.14));
           var nextIdx = startIdx;
-          if (dy < -distThresh || (dy < -12 && vel < -0.15)) {
+          if (dy < -18 || (dy < -9 && vel < -0.14)) {
             nextIdx = Math.min(cards.length - 1, startIdx + 1);
-          } else if (dy > distThresh || (dy > 12 && vel > 0.15)) {
+          } else if (dy > 18 || (dy > 9 && vel > 0.14)) {
             nextIdx = Math.max(0, startIdx - 1);
           }
-          fastSnapToCard(sc, cards, nextIdx, vel);
+          fastSnapToCard(sc, cards, nextIdx);
         }
         window.addEventListener('touchend', endGesture, { passive: true, capture: true });
         window.addEventListener('touchcancel', endGesture, { passive: true, capture: true });
@@ -737,9 +701,9 @@ object InstagramWebConfig {
           if (e.cancelable) e.preventDefault();
           var now = Date.now();
           if (now < wheelLockUntil) return;
-          wheelLockUntil = now + 240;
+          wheelLockUntil = now + 220;
           var curIdx = getActiveIdx(sc, cards);
-          fastSnapToCard(sc, cards, curIdx + (e.deltaY > 0 ? 1 : -1), 0.7);
+          fastSnapToCard(sc, cards, curIdx + (e.deltaY > 0 ? 1 : -1));
         }, { passive: false, capture: true });
 
         window.addEventListener('scroll', function() {
@@ -757,7 +721,7 @@ object InstagramWebConfig {
             var idx = getActiveIdx(sc, cards);
             var cTop = isDocEl(sc) ? 0 : sc.getBoundingClientRect().top;
             if (Math.abs(cards[idx].getBoundingClientRect().top - cTop) > 12) {
-              fastSnapToCard(sc, cards, idx, 0);
+              fastSnapToCard(sc, cards, idx);
             }
           }, 180);
         }, { passive: true, capture: true });
@@ -766,6 +730,8 @@ object InstagramWebConfig {
       window.__gramViewHideAppPrompts = function() {
         try {
           applyVideoQualityAndLock();
+          // Skip heavy text-node DOM scans while watching Reels (pure CSS handles banners at 0 CPU cost!)
+          if (isOnReelsRoute()) return;
           var now = Date.now();
           if (now < activeScrollingUntil || now - lastHideScanAt < 1200) return;
           lastHideScanAt = now;
@@ -1090,7 +1056,7 @@ object InstagramWebConfig {
           } catch (e) {}
         }
 
-        setInterval(evaluateCenteredReel, 350);
+        setInterval(evaluateCenteredReel, 900);
       }
     })();
     """.trimIndent()
